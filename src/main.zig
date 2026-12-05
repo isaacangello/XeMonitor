@@ -11,6 +11,9 @@ const c = if (builtin.os.tag == .windows)
 else
     @cImport({
         @cInclude("time.h");
+        @cInclude("fcntl.h");
+        @cInclude("sys/ioctl.h");
+        @cInclude("unistd.h");
     });
 const reconnect_interval_ns: u64 = 2 * std.time.ns_per_s;
 const default_port_name = if (builtin.os.tag == .windows) "COM1" else "/dev/ttyUSB0";
@@ -444,7 +447,7 @@ fn printUsage() void {
         \\  xemonitor --tray            (enable system tray icon; off by default)
         \\  xemonitor --kill            (terminate a running instance)
         \\  xemonitor --version         (print version and exit)
-        \\  xemonitor --inject <uinput|ydotool|xdotool>  (Linux keyboard injector; default uinput)
+        \\  xemonitor --inject <none|uinput|ydotool|xdotool>  (keyboard injector; none disables hardware)
         \\
         \\Examples:
         \\  xemonitor --port COM4
@@ -498,11 +501,12 @@ fn parseCliOptions(allocator: std.mem.Allocator, args: []const [:0]const u8) !Cl
         if (std.mem.eql(u8, arg, "--inject")) {
             if (i + 1 >= args.len) return error.InvalidArgument;
             i += 1;
-            if (!std.mem.eql(u8, args[i], "uinput") and
+            if (!std.mem.eql(u8, args[i], "none") and
+                !std.mem.eql(u8, args[i], "uinput") and
                 !std.mem.eql(u8, args[i], "ydotool") and
                 !std.mem.eql(u8, args[i], "xdotool"))
             {
-                logPrint("[error] --inject espera 'uinput', 'ydotool' ou 'xdotool'.\n", .{});
+                logPrint("[error] --inject espera 'none', 'uinput', 'ydotool' ou 'xdotool'.\n", .{});
                 return error.InvalidArgument;
             }
             options.inject = try allocator.dupe(u8, args[i]);
@@ -630,6 +634,7 @@ fn runCommand(argv: []const []const u8) !void {
 }
 
 const KeyboardInjector = enum {
+    none,
     windows_sendinput,
     windows_powershell,
     linux_uinput,
@@ -647,6 +652,7 @@ fn simulateKeyboardInput(text: []const u8, injector: KeyboardInjector) !void {
     if (text.len == 0) return;
 
     switch (injector) {
+        .none => return,
         .windows_sendinput => {
             if (winapi_available) {
                 if (!w.typeText(text)) {
@@ -692,6 +698,7 @@ fn simulateKeyboardInput(text: []const u8, injector: KeyboardInjector) !void {
 
 fn simulateEnter(injector: KeyboardInjector) !void {
     switch (injector) {
+        .none => return,
         .windows_sendinput => {
             if (winapi_available) {
                 if (!w.pressEnter()) {
@@ -944,12 +951,12 @@ const SerialConnection = union(enum) {
                 return error.SerialReadFailed;
             },
             .file => |f| {
-                var rbuf: [1]u8 = undefined;
-                var r = f.reader(global_io, &rbuf);
-                return readByteFromReader(&r.interface) catch |err| switch (err) {
-                    error.EndOfStream => return error.EndOfStream,
-                    else => return error.SerialReadFailed,
-                };
+                // Sem buffer intermediário: recriar um Reader com capacidade 1
+                // a cada byte faz readVec consumir/descartar bytes alternados.
+                var byte: [1]u8 = undefined;
+                const n = std.posix.read(f.handle, &byte) catch return error.SerialReadFailed;
+                if (n == 0) return error.EndOfStream;
+                return byte[0];
             },
             .tcp => |s| {
                 var rbuf: [0]u8 = undefined;
@@ -1116,6 +1123,47 @@ fn openAndConfigureSerial(port_name: []const u8, baud_rate: u32, use_winapi: boo
         return .{ .windows = port.? };
     }
 
+    if (comptime builtin.os.tag == .linux) {
+        const allocator = std.heap.page_allocator;
+        const path = try allocator.dupeZ(u8, port_name);
+        defer allocator.free(path);
+
+        // O_NONBLOCK evita esperar DCD no open; depois de configurar o tty e
+        // estabilizar DTR/RTS, o flag e removido para restaurar reads normais.
+        const fd = c.open(path.ptr, c.O_RDWR | c.O_NOCTTY | c.O_NONBLOCK);
+        if (fd < 0) return error.FileNotFound;
+        errdefer _ = c.close(fd);
+
+        var serial: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = true } };
+        try zig_serial.configureSerialPort(serial, zig_serial.SerialConfig{
+            .baud_rate = baud_rate,
+            .word_size = .eight,
+            .parity = .none,
+            .stop_bits = .one,
+            .handshake = .none,
+        });
+
+        var dtr_rts: c_int = 0x002 | 0x004;
+        if (c.ioctl(fd, @as(c_ulong, 0x5416), &dtr_rts) != 0) {
+            // PTYs não expõem modem lines. No CH341 físico o ioctl é requisito:
+            // falhar aqui evita anunciar pronto e depois ler zero bytes.
+            if (!std.mem.startsWith(u8, port_name, "/dev/pts/")) {
+                return error.ModemControlFailed;
+            }
+            logPrint("[debug] PTY has no DTR+RTS modem lines: '{s}'\n", .{port_name});
+        }
+        sleepNs(200 * std.time.ns_per_ms);
+
+        const flags = c.fcntl(fd, c.F_GETFL);
+        if (flags < 0) return error.SerialConfigurationFailed;
+        if (c.fcntl(fd, c.F_SETFL, flags & ~@as(c_int, c.O_NONBLOCK)) < 0) {
+            return error.SerialConfigurationFailed;
+        }
+        serial.flags.nonblocking = false;
+
+        return .{ .file = serial };
+    }
+
     var serial = blk: {
         if (std.fs.path.isAbsolute(port_name)) {
             break :blk std.Io.Dir.openFileAbsolute(global_io, port_name, .{ .mode = .read_write });
@@ -1216,13 +1264,15 @@ pub fn main(init: std.process.Init) !u8 {
     };
     const session_type: ?[]const u8 = init.environ_map.get("XDG_SESSION_TYPE");
     g_is_wayland = if (session_type) |v| std.ascii.eqlIgnoreCase(v, "wayland") else false;
-    const injector: KeyboardInjector = if (builtin.os.tag == .windows)
-        .windows_sendinput
-    else if (cli.inject) |name| blk: {
+    const injector: KeyboardInjector = if (cli.inject) |name| blk: {
+        if (std.mem.eql(u8, name, "none")) break :blk .none;
+        if (builtin.os.tag == .windows) break :blk .windows_sendinput;
         if (std.mem.eql(u8, name, "ydotool")) break :blk .linux_wayland_ydotool;
         if (std.mem.eql(u8, name, "xdotool")) break :blk .linux_x11_xdotool;
         break :blk .linux_uinput;
-    } else
+    } else if (builtin.os.tag == .windows)
+        .windows_sendinput
+    else
         .linux_uinput;
 
     if (cli.kill_existing) {
@@ -1290,6 +1340,7 @@ pub fn main(init: std.process.Init) !u8 {
     logPrint("platform={s}, keyboard injector={s}\n", .{
         if (builtin.os.tag == .windows) "windows" else if (g_is_wayland) "linux-wayland" else "linux-x11/unknown",
         switch (injector) {
+            .none => "none (disabled)",
             .windows_sendinput => "sendinput (Win32)",
             .windows_powershell => "powershell+sendkeys",
             .linux_uinput => "uinput (nativo)",

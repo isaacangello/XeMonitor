@@ -457,13 +457,15 @@ fn fakeScanTask(state: *SharedState, interval_ms: u64) void {
 }
 
 fn spawnSourceTasks(state: *SharedState, fake_scan_ms: ?u64) !void {
-    const reader_thread = try std.Thread.spawn(.{}, serialReaderTask, .{state});
-    reader_thread.detach();
     if (fake_scan_ms) |ms| {
         std.debug.print("[bridge] fake-scan mode enabled (interval {d} ms)\n", .{ms});
         const fake_thread = try std.Thread.spawn(.{}, fakeScanTask, .{ state, ms });
         fake_thread.detach();
+        return;
     }
+
+    const reader_thread = try std.Thread.spawn(.{}, serialReaderTask, .{state});
+    reader_thread.detach();
 }
 
 // ---- raw TCP mode (default) ----
@@ -673,11 +675,14 @@ fn handleHttpConnection(fd: c_int, state: *SharedState) void {
 /// híbrido (onde o estado é compartilhado com o lado TCP).
 fn httpAcceptLoop(host: []const u8, port: u16, state: *SharedState) !void {
     var p: u16 = port;
+    const fallback_end = if (port == HTTP_PORT_DEFAULT) HTTP_PORT_FALLBACK_END else port;
     var fd: c_int = -1;
-    while (p <= HTTP_PORT_FALLBACK_END) : (p += 1) {
+    while (true) {
         fd = listenOn(host, p) catch |err| {
             if (err == error.BindFailed) {
+                if (p == fallback_end) break;
                 std.debug.print("[bridge] HTTP port {d} busy, trying {d}...\n", .{ p, p + 1 });
+                p += 1;
                 continue;
             }
             return err;
@@ -685,7 +690,7 @@ fn httpAcceptLoop(host: []const u8, port: u16, state: *SharedState) !void {
         break;
     }
     if (fd < 0) {
-        std.debug.print("[bridge] no free HTTP port in range {d}..{d}\n", .{ port, HTTP_PORT_FALLBACK_END });
+        std.debug.print("[bridge] no free HTTP port in range {d}..{d}\n", .{ port, fallback_end });
         return error.BindFailed;
     }
     defer _ = c.close(fd);
@@ -903,11 +908,13 @@ pub fn main(init: std.process.Init) !u8 {
     // ate o fim do processo (controlado pela variavel global). Em ReleaseSafe
     // o leak é silencioso; em Debug o path alocado vira um "intentional leak"
     // (comum em singletons globais).
-    if (std.mem.eql(u8, serial_device, SERIAL_DEFAULT)) {
-        serial_device = autoDetectSerial(io_inst, gpa);
-        std.debug.print("[bridge] device: {s} (autodetect)\n", .{serial_device});
-    } else {
-        std.debug.print("[bridge] device: {s} (--device)\n", .{serial_device});
+    if (fake_scan_ms == null) {
+        if (std.mem.eql(u8, serial_device, SERIAL_DEFAULT)) {
+            serial_device = autoDetectSerial(io_inst, gpa);
+            std.debug.print("[bridge] device: {s} (autodetect)\n", .{serial_device});
+        } else {
+            std.debug.print("[bridge] device: {s} (--device)\n", .{serial_device});
+        }
     }
 
     if (serve_mode) {

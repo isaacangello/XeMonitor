@@ -94,10 +94,14 @@ const Config = struct {
     tcp_host: []u8,
     tcp_port: u16,
     server_mode: []u8,
+    source_mode: []u8,
+    serial_device: []u8,
     bridge_path: []u8,
     client_path: []u8,
     log_path: []u8,
     auto_start: bool,
+    auto_enable: bool,
+    fake_scan_ms: []u8,
     tray_enabled: bool,
     lang: []u8,
 };
@@ -105,7 +109,7 @@ const Config = struct {
 // Detecta qual unit do bridge esta realmente rodando (Linux). Pode ajudar a
 // reconciliar configuracoes antigas (e.g., server_mode=systemd-system mas so
 // ha unit de usuario ativo). Retorna o nome canonico do server_mode a usar.
-fn detectActiveServerMode(gpa: std.mem.Allocator, io: std.Io) []const u8 {
+fn detectActiveServerMode(gpa: std.mem.Allocator, io: std.Io) ?[]const u8 {
     // So faz sentido no Linux.
     if (os != .linux) return "subprocess";
 
@@ -120,7 +124,7 @@ fn detectActiveServerMode(gpa: std.mem.Allocator, io: std.Io) []const u8 {
         std.debug.print("[gui] warning: system E user units ativos; usando systemd-system. Desabilite um.\n", .{});
         return "systemd-system";
     }
-    return "systemd-system";
+    return null;
 }
 
 fn defaultConfig(gpa: std.mem.Allocator) Config {
@@ -128,10 +132,14 @@ fn defaultConfig(gpa: std.mem.Allocator) Config {
         .tcp_host = gpa.dupe(u8, "127.0.0.1") catch "",
         .tcp_port = 9000,
         .server_mode = gpa.dupe(u8, "subprocess") catch "",
+        .source_mode = gpa.dupe(u8, "tcp") catch "",
+        .serial_device = gpa.dupe(u8, "/dev/ttyUSB0") catch "",
         .bridge_path = gpa.dupe(u8, "") catch "",
         .client_path = gpa.dupe(u8, "") catch "",
         .log_path = gpa.dupe(u8, DEFAULT_LOG) catch "",
         .auto_start = false,
+        .auto_enable = true,
+        .fake_scan_ms = gpa.dupe(u8, "") catch "",
         .tray_enabled = true,
         .lang = gpa.dupe(u8, "us") catch "",
     };
@@ -163,6 +171,12 @@ fn setField(gpa: std.mem.Allocator, cfg: *Config, key: []const u8, value: []cons
     } else if (std.mem.eql(u8, key, "server_mode")) {
         gpa.free(cfg.server_mode);
         cfg.server_mode = gpa.dupe(u8, value) catch return;
+    } else if (std.mem.eql(u8, key, "source_mode")) {
+        gpa.free(cfg.source_mode);
+        cfg.source_mode = gpa.dupe(u8, value) catch return;
+    } else if (std.mem.eql(u8, key, "serial_device")) {
+        gpa.free(cfg.serial_device);
+        cfg.serial_device = gpa.dupe(u8, value) catch return;
     } else if (std.mem.eql(u8, key, "bridge_path")) {
         gpa.free(cfg.bridge_path);
         cfg.bridge_path = gpa.dupe(u8, value) catch return;
@@ -174,6 +188,11 @@ fn setField(gpa: std.mem.Allocator, cfg: *Config, key: []const u8, value: []cons
         cfg.log_path = gpa.dupe(u8, value) catch return;
     } else if (std.mem.eql(u8, key, "auto_start")) {
         cfg.auto_start = std.mem.eql(u8, value, "true") or std.mem.eql(u8, value, "1");
+    } else if (std.mem.eql(u8, key, "auto_enable")) {
+        cfg.auto_enable = std.mem.eql(u8, value, "true") or std.mem.eql(u8, value, "1");
+    } else if (std.mem.eql(u8, key, "fake_scan_ms")) {
+        gpa.free(cfg.fake_scan_ms);
+        cfg.fake_scan_ms = gpa.dupe(u8, value) catch return;
     } else if (std.mem.eql(u8, key, "tray_enabled")) {
         cfg.tray_enabled = std.mem.eql(u8, value, "true") or std.mem.eql(u8, value, "1");
     } else if (std.mem.eql(u8, key, "lang")) {
@@ -184,8 +203,8 @@ fn setField(gpa: std.mem.Allocator, cfg: *Config, key: []const u8, value: []cons
 
 fn saveConfig(gpa: std.mem.Allocator, io: std.Io, path: []const u8, cfg: *const Config) void {
     const data = std.fmt.allocPrint(gpa,
-        "tcp_host={s}\ntcp_port={d}\nserver_mode={s}\nbridge_path={s}\nclient_path={s}\nlog_path={s}\nauto_start={s}\ntray_enabled={s}\nlang={s}\n",
-        .{ cfg.tcp_host, cfg.tcp_port, cfg.server_mode, cfg.bridge_path, cfg.client_path, cfg.log_path, @as([]const u8, if (cfg.auto_start) "true" else "false"), @as([]const u8, if (cfg.tray_enabled) "true" else "false"), cfg.lang },
+        "tcp_host={s}\ntcp_port={d}\nserver_mode={s}\nsource_mode={s}\nserial_device={s}\nbridge_path={s}\nclient_path={s}\nlog_path={s}\nauto_start={s}\nauto_enable={s}\nfake_scan_ms={s}\ntray_enabled={s}\nlang={s}\n",
+        .{ cfg.tcp_host, cfg.tcp_port, cfg.server_mode, cfg.source_mode, cfg.serial_device, cfg.bridge_path, cfg.client_path, cfg.log_path, @as([]const u8, if (cfg.auto_start) "true" else "false"), @as([]const u8, if (cfg.auto_enable) "true" else "false"), cfg.fake_scan_ms, @as([]const u8, if (cfg.tray_enabled) "true" else "false"), cfg.lang },
     ) catch return;
     defer gpa.free(data);
     std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data }) catch {};
@@ -579,12 +598,14 @@ const App = struct {
         // inconsistencia documentada no .checkpoint.md onde rodar
         // run_xemonitor.sh (user unit) e depois o install (system unit)
         // deixa o GUI falando com o unit errado.
-        if (os == .linux and !std.mem.eql(u8, cfg.server_mode, "subprocess")) {
-            const detected = detectActiveServerMode(gpa, io);
-            if (!std.mem.eql(u8, detected, cfg.server_mode)) {
-                std.debug.print("[gui] server_mode: conf='{s}' detectado='{s}' -> usando '{s}'\n", .{ cfg.server_mode, detected, detected });
-                gpa.free(cfg.server_mode);
-                cfg.server_mode = gpa.dupe(u8, detected) catch cfg.server_mode;
+        if (os == .linux and std.mem.eql(u8, cfg.source_mode, "tcp") and
+            (std.mem.eql(u8, cfg.server_mode, "systemd-user") or std.mem.eql(u8, cfg.server_mode, "systemd-system"))) {
+            if (detectActiveServerMode(gpa, io)) |detected| {
+                if (!std.mem.eql(u8, detected, cfg.server_mode)) {
+                    std.debug.print("[gui] server_mode: conf='{s}' detectado='{s}' -> usando '{s}'\n", .{ cfg.server_mode, detected, detected });
+                    gpa.free(cfg.server_mode);
+                    cfg.server_mode = gpa.dupe(u8, detected) catch cfg.server_mode;
+                }
             }
         }
 
@@ -633,9 +654,12 @@ const App = struct {
         self.gpa.free(self.config_path);
         self.gpa.free(self.cfg.tcp_host);
         self.gpa.free(self.cfg.server_mode);
+        self.gpa.free(self.cfg.source_mode);
+        self.gpa.free(self.cfg.serial_device);
         self.gpa.free(self.cfg.bridge_path);
         self.gpa.free(self.cfg.client_path);
         self.gpa.free(self.cfg.log_path);
+        self.gpa.free(self.cfg.fake_scan_ms);
         self.gpa.free(self.cfg.lang);
     }
 
@@ -1355,6 +1379,7 @@ fn runBridgeCtlOk(app: *App, action: []const u8) bool {
 }
 
 fn startBridge(app: *App) void {
+    if (std.mem.eql(u8, app.cfg.source_mode, "serial") or isMode(app, "external")) return;
     if (isMode(app, "subprocess")) {
         app.bridge_port = findFreePort(app.io, app.cfg.tcp_port);
         const port_str = std.fmt.allocPrint(app.gpa, "{d}", .{app.bridge_port}) catch {
@@ -1409,6 +1434,7 @@ fn startBridge(app: *App) void {
 
 fn stopBridge(app: *App) void {
     stopHistoryWorker(app);
+    if (std.mem.eql(u8, app.cfg.source_mode, "serial") or isMode(app, "external")) return;
     if (isMode(app, "subprocess")) {
         app.bridge.stop(app.io);
         app.bridge_is_ours = false;
@@ -1492,6 +1518,9 @@ fn repairWorker(app: *App) void {
 }
 
 fn computeBridgeStatus(app: *App) []const u8 {
+    if (os == .linux and std.mem.eql(u8, app.cfg.source_mode, "serial")) {
+        return i18n.t("status_direct_serial");
+    }
     if (isMode(app, "subprocess")) {
         if (app.bridge.running.load(.seq_cst)) {
             return i18n.formatInto(&app.status_buf, i18n.t("status_subprocess"), .{app.bridge_port});
@@ -1516,6 +1545,9 @@ fn computeBridgeStatus(app: *App) []const u8 {
 /// Escreve em bridge_status_buf quando usa formatInto (subprocess_short).
 /// Chamado apenas por refreshStatus (throttle 1s) — nunca direto do render loop.
 fn computeShortBridgeStatus(app: *App) []const u8 {
+    if (os == .linux and std.mem.eql(u8, app.cfg.source_mode, "serial")) {
+        return i18n.t("status_direct_serial");
+    }
     if (isMode(app, "subprocess"))
         return if (app.bridge.running.load(.seq_cst))
             i18n.formatInto(&app.bridge_status_buf, i18n.t("status_subprocess_short"), .{app.bridge_port})
@@ -1575,7 +1607,10 @@ fn killStaleClient(app: *App) void {
 fn spawnClient(app: *App) ![]const u8 {
     killStaleClient(app);
     const port: u16 = if (app.bridge_is_ours and app.bridge.running.load(.seq_cst)) app.bridge_port else app.cfg.tcp_port;
-    const addr = try std.fmt.allocPrint(app.gpa, "{s}:{d}", .{ app.cfg.tcp_host, port });
+    const addr = if (std.mem.eql(u8, app.cfg.source_mode, "serial"))
+        try app.gpa.dupe(u8, app.cfg.serial_device)
+    else
+        try std.fmt.allocPrint(app.gpa, "{s}:{d}", .{ app.cfg.tcp_host, port });
     errdefer app.gpa.free(addr);
     var sibling_buf: [512]u8 = undefined;
     const client = if (app.cfg.client_path.len > 0)
@@ -1584,7 +1619,9 @@ fn spawnClient(app: *App) ![]const u8 {
         (resolveSibling(gpaOf(app), app.io, "xemonitor.exe", &sibling_buf) orelse "xemonitor")
     else
         "xemonitor";
-    const argv: []const []const u8 = &.{ client, "--tcp", addr };
+    const tcp_argv: []const []const u8 = &.{ client, "--tcp", addr };
+    const serial_argv: []const []const u8 = &.{ client, "--port", addr };
+    const argv = if (std.mem.eql(u8, app.cfg.source_mode, "serial")) serial_argv else tcp_argv;
     app.client.start(app.io, argv) catch |err| {
         return err;
     };
@@ -2087,11 +2124,13 @@ pub fn main(init: std.process.Init) !u8 {
     }
 
     var replace = true;
+    var bridge_ready = false;
     {
         const args = try init.minimal.args.toSlice(init.arena.allocator());
         for (args[1..]) |arg| {
             if (std.mem.eql(u8, arg, "--no-replace")) replace = false;
             if (std.mem.eql(u8, arg, "--replace")) replace = true;
+            if (std.mem.eql(u8, arg, "--bridge-ready")) bridge_ready = true;
         }
     }
     gui_cfg_dir = paths.openConfigDir(init.arena.allocator(), init.environ_map, init.io);
@@ -2127,7 +2166,7 @@ var window_open = true;
     backfillScans(&app);
     // Histórico SSE liga já na init (idempotente; reconecta com backoff) —
     // funciona mesmo se o bridge já estiver ativo sem ter passado por startBridge.
-    startHistoryWorker(&app);
+    if (!std.mem.eql(u8, app.cfg.source_mode, "serial")) startHistoryWorker(&app);
     defer app.deinit();
 
     // Limpa clientes órfãos de sessões anteriores (ex.: xemonitor iniciado
@@ -2146,7 +2185,8 @@ var window_open = true;
     var quit_was_hidden = false;
 
     if (app.cfg.auto_start) {
-        startBridge(&app);
+        // O entrypoint já validou TCP/HTTP; não reinicie a unit uma segunda vez.
+        if (!bridge_ready) startBridge(&app);
         startClient(&app);
     }
 

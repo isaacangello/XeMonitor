@@ -58,7 +58,7 @@ pub fn openConfigDir(
     var path: ?[]u8 = null;
 
     if (environ_map.get("XEMONITOR_CONFIG_DIR")) |override| {
-        path = joinPath(gpa, override, APP_DIR_NAME);
+        path = gpa.dupe(u8, override) catch null;
     } else if (comptime builtin.os.tag == .windows) {
         if (environ_map.get("APPDATA")) |a| {
             path = joinPath(gpa, a, APP_DIR_NAME);
