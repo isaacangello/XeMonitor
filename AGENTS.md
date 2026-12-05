@@ -32,6 +32,10 @@
 
 ## Estrutura
 ```
+Cargo.toml            → workspace Rust (migração em curso; deps: só libc)
+crates/xemonitor-core/ → shared: paths, logger datado, serial (termios+DTR/RTS)
+crates/xemonitor/      → cliente Rust (serial/TCP/stdin + injeção uinput/ydotool/xdotool)
+crates/xemonitor-bridge/ → bridge Rust (TCP raw + HTTP/SSE + fake scan)
 src/main.zig          → app principal (serial/TCP/stdin + injeção de teclado)
 src/bridge.zig        → bridge Linux/WSL2 (TCP raw porta 9000 e HTTP -s porta 8080)
 src/gui.zig           → GUI (SDL3 + dvui): janela + config + controle bridge/cliente (Windows: app principal)
@@ -46,6 +50,9 @@ assets/xemonitor.desktop → desktop entry (ícone da janela/menu; Wayland usa I
 diagnose_xemonitor.sh → diagnóstico/auto-recuperação do host Linux (--check, --fix, --test-serial)
 build.zig             → build script (exe + bridge + gui + testes)
 build.zig.zon         → dependências (Zig 0.16.0, serial + dvui)
+tests/test_entrypoint.sh → integração systemd-user/TCP/fake-scan/idempotência (unit temporária)
+tests/test_serial_direct.py → serial direta via PTY, sem injeção física (--inject none)
+tests/test_vm_reboot.py → VM Debian descartável: user/system, exclusão mútua e 2 reboots reais
 VERSION               → FONTE ÚNICA da versão (uma linha, ex. 0.8.1). Bumpar = editar este + assets/xemonitor.rc.
 docs/KNOWN_ISSUES.md  → problemas já diagnosticados/resolvidos (LEIA antes de "corrigir" um sintoma)
 README.md             → README em inglês (padrão do GitHub; link p/ português)
@@ -54,7 +61,8 @@ docs/windows-installer.md → instruções do instalador Windows (wizard next-ne
 run_bridge.bat        → inicia bridge (via bridge_ctl) + xemonitor + Bloco de Notas
 stop_bridge.bat       :: encerra bridge + xemonitor
 status_bridge.bat     :: status do serviço bridge + xemonitor + pasta de config
-run_xemonitor.sh      → (Linux) entrypoint padrão: bridge systemd-user (sg uucp, sem sudo) + GUI com bandeja (auto_start)
+run_xemonitor.sh      → (Linux) entrypoint padrão: TCP (systemd-user/system/external) ou serial direta;
+                       persiste source/server/device/enable em xemonitor-gui.conf + GUI com bandeja
 stop_xemonitor.sh     → (Linux) mata GUI + cliente + para o bridge (user unit por padrão)
 status_xemonitor.sh   → (Linux) status serviço/GUI/cliente/serial + pasta de config
 setup_usb.bat         → attach CH340 ao WSL via usbipd (auto-eleva)
@@ -118,6 +126,10 @@ zig build test
 :: Bridge (compila o binário Linux para WSL2)
 zig build bridge
 zig build test-bridge       :: testes do bridge (Linux-only; roda no WSL)
+make test-integration       :: serial PTY + TCP/systemd-user isolado (sem hardware)
+make test-vm                :: reboot real user/system em VM (QEMU/KVM, baixa Debian cloud)
+make rust                   :: cargo build --release (bridge + cliente Rust)
+make test-rust              :: cargo test + testes de integração contra target/release
 
 :: Rodar o app via TCP bridge (Windows)
 run_bridge.bat              :: USB attach (se preciso) + bridge (Alpine/Arch) + xemonitor
@@ -146,9 +158,11 @@ systemctl --user status xemonitor-bridge
 journalctl --user -u xemonitor-bridge -f
 
 :: Linux host (CachyOS) — entrypoint padrão
-./run_xemonitor.sh              :: bridge systemd-user (sg uucp, sem sudo) + GUI com bandeja (auto_start)
-./run_xemonitor.sh --system     :: bridge systemd-system (root, exige sudo) + GUI
-./run_xemonitor.sh --user-bridge --fake-scan 400  :: modo dev (child process, fake scans)
+./run_xemonitor.sh              :: bridge systemd-user (uucp/dialout efetivo, sem sudo) + GUI
+./run_xemonitor.sh --system     :: bridge systemd-system (root, exige sudo -n) + GUI
+./run_xemonitor.sh --source serial --device /dev/ttyUSB0  :: serial direta + GUI
+./run_xemonitor.sh --fake-scan 400 --bridge-only  :: teste via systemd-user, sem serial física
+./run_xemonitor.sh --no-enable  :: desativa autostart; --enable reativa (ambos persistidos)
 ./stop_xemonitor.sh             :: para GUI + cliente + bridge (user unit)
 ./stop_xemonitor.sh --system    :: para bridge system unit (root)
 ./status_xemonitor.sh           :: status completo (system + user units, GUI, cliente, serial, grupos)

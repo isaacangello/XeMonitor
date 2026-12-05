@@ -165,6 +165,18 @@ O modo TCP aceita múltiplas conexões (o `xemonitor` reconecta a cada 2s).
 
 Baud rate configurável via `XEMONITOR_BAUD` (padrão: `115200`), serial `8N1` sem handshake.
 
+### Testes de integração sem hardware
+
+```bash
+make test-integration  # serial direta via PTY + systemd-user/TCP isolado
+make test-vm           # VM Debian descartável: user/system + 2 reboots reais
+```
+
+O entrypoint persiste a fonte e o modo do serviço. Use
+`run_xemonitor start --source serial --device /dev/ttyUSB0` para serial direta,
+`--source tcp --user|--system|--external` para TCP e `--no-enable`/`--enable`
+para controlar a persistência no boot.
+
 ## Release / versionamento
 
 - **Versionamento**: SemVer `v0.<recurso>.<correção>` — recurso novo aumenta o número do meio (`v0.1.0 → v0.2.0`); correção aumenta o último (`v0.2.0 → v0.2.1`).
@@ -192,7 +204,7 @@ uninstall.sh          → fonte do desinstalador Linux; empacotado no release co
                         /usr/local/bin/xemonitor-uninstall (--purge remove config+logs)
 diagnose_xemonitor.sh → diagnóstico/auto-recuperação do host Linux (--check, --fix, --test-serial)
 .github/workflows/release.yml → CI/CD: tags v* → build musl + gui (ubuntu-22.04) → GitHub Release
-run_xemonitor.sh      → (Linux) bridge systemd + GUI com bandeja (auto_start)
+run_xemonitor.sh      → (Linux) serial direta ou TCP (user/system/external) + GUI
 stop_xemonitor.sh     → (Linux) mata GUI + cliente + para o bridge
 status_xemonitor.sh   → (Linux) status serviço/GUI/cliente/serial + pasta de config
 run_bridge.bat        → USB attach + bridge (Alpine/Arch) + xemonitor + Bloco de Notas
@@ -237,7 +249,8 @@ Use o fluxo via bridge TCP no WSL2 (`run_bridge.bat`). Diagnóstico do driver: r
 - O injetor padrão usa `/dev/uinput` — confira se o device existe e se seu usuário está no
   grupo `input` (regra `MODE="0660"` ou `usermod -aG input $USER`, depois relogin).
 - Se o uinput falhar, há fallback automático para `ydotool` (Wayland) / `xdotool` (X11);
-  force um deles com `--inject <uinput|ydotool|xdotool>`.
+  force um deles com `--inject <uinput|ydotool|xdotool>`; para testes sem digitar,
+  use `--inject none`.
 - Wayland: confirme o socket `/run/user/.../.ydotool_socket` quando usar ydotool.
 - O texto é digitado onde está o foco — o log `injected` não garante foco no editor.
 

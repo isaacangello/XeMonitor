@@ -199,6 +199,28 @@ The TCP mode accepts multiple connections (the `xemonitor` client reconnects eve
 
 Baud rate configurable via `XEMONITOR_BAUD` (default: `115200`), serial `8N1` with no handshake.
 
+### Hardware-free integration tests
+
+```bash
+make test-integration  # direct serial via PTY + isolated systemd-user/TCP
+make test-vm           # disposable Debian VM: user/system + two real reboots
+```
+
+### Rust port (in progress)
+
+The bridge and client are being ported to Rust (`crates/`, only dependency:
+`libc`) with identical CLI, protocol and log output:
+
+```bash
+make rust       # cargo build --release -> target/release/{xemonitor,xemonitor-bridge}
+make test-rust  # unit + integration tests against the Rust binaries
+```
+
+The entrypoint persists its source and service mode. Use
+`run_xemonitor start --source serial --device /dev/ttyUSB0` for direct serial,
+`--source tcp --user|--system|--external` for TCP, and `--no-enable`/`--enable`
+to control boot persistence. `--inject none` validates scans without typing.
+
 ## Release / versioning
 
 - **Versioning**: SemVer `v0.<feature>.<fix>` — a new feature bumps the middle number (`v0.1.0 → v0.2.0`); a fix bumps the last (`v0.2.0 → v0.2.1`).
@@ -228,7 +250,7 @@ uninstall.sh          → Linux uninstaller source; bundled into the release as
 diagnose_xemonitor.sh → Linux host diagnostics / self-recovery (--check, --fix, --test-serial)
 .github/workflows/release.yml → CI/CD: v* tags → musl build + gui (ubuntu-22.04) → GitHub Release
 run_xemonitor         → (Linux) control console: run_xemonitor start|stop|status (installed)
-run_xemonitor.sh      → (Linux) dev entrypoint: bridge systemd-user + GUI with tray (auto_start)
+run_xemonitor.sh      → (Linux) entrypoint: direct serial or TCP (user/system/external) + GUI
 stop_xemonitor.sh     → (Linux) stops GUI + client + bridge
 status_xemonitor.sh   → (Linux) status of service/GUI/client/serial + config dir
 run_bridge.bat        → USB attach + bridge (Alpine/Arch) + xemonitor + Notepad

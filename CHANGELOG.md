@@ -1,5 +1,28 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Migração para Rust (fase 1)** — workspace Cargo (`crates/`) com
+  `xemonitor-core` (paths, logger datado, serial termios+DTR/RTS), cliente
+  `xemonitor` (serial/TCP/stdin + uinput/ydotool/xdotool) e `xemonitor-bridge`
+  (TCP raw + HTTP/SSE + fake scan), paridade de CLI/protocolo/logs com os
+  binários Zig; dependência única `libc`. `make rust` / `make test-rust`.
+- Entrypoint Linux único com serial direta ou TCP, seleção `user/system/external`
+  e persistência de device/autostart; `--inject none` e scans simulados para
+  testes sem hardware.
+- Testes de integração com PTY/systemd e VM Debian com reboot real nos modos
+  systemd-user e systemd-system.
+
+### Fixed
+
+- Serial direta abre sem bloqueio, aplica DTR/RTS e não perde bytes alternados.
+- Autostart, GUI, desktop e units respeitam a configuração persistida, sem
+  reiniciar o bridge duas vezes nem misturar units user/system.
+- Seleção correta de `uucp/dialout`, `sg` apenas quando necessário, readiness
+  TCP/HTTP real e cleanup/idempotência do entrypoint, instalador e desinstalador.
+
 ## [0.8.15] — 2026-09-10
 
 ### Added
