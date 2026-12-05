@@ -5,11 +5,14 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# O dir só é elegível se contiver AMBOS os binários; um dir com cliente mas
+# sem bridge geraria unit com ExecStart inexistente (loop 203/EXEC).
+bin_dir_complete() { [ -x "$1/xemonitor" ] && [ -x "$1/xemonitor-bridge" ]; }
 if [ -n "${XEMONITOR_BIN_DIR:-}" ]; then
     BIN_DIR="$XEMONITOR_BIN_DIR"
-elif [ -x "$SCRIPT_DIR/xemonitor" ] && [ -x "$SCRIPT_DIR/xemonitor-bridge" ]; then
+elif bin_dir_complete "$SCRIPT_DIR"; then
     BIN_DIR="$SCRIPT_DIR"
-elif [ -x "$SCRIPT_DIR/zig-out/bin/xemonitor" ]; then
+elif bin_dir_complete "$SCRIPT_DIR/zig-out/bin"; then
     BIN_DIR="$SCRIPT_DIR/zig-out/bin"
 else
     BIN_DIR=/usr/local/bin
