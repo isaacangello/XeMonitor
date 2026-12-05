@@ -130,7 +130,6 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ "$CLIENT_ONLY" = "1" ] && [ "$BRIDGE_ONLY" = "1" ]; then
-    printf "${C_RED}[erro]${C_NC} --client-only e --bridge-only sao mutuamente exclusivos.\n" 2>/dev/null || true
     printf '[erro] --client-only e --bridge-only sao mutuamente exclusivos.\n' >&2
     exit 1
 fi
@@ -784,14 +783,15 @@ EOF
         [ -n "$USER_HOME" ] || USER_HOME="$HOME"
 
         # Autostart
-        AUTOSTART_DIR="$USER_HOME/.config/autostart"
+        USER_XDG_CONFIG="${XDG_CONFIG_HOME:-$USER_HOME/.config}"
+        AUTOSTART_DIR="$USER_XDG_CONFIG/autostart"
         sudo_run mkdir -p "$AUTOSTART_DIR"
         sudo_run install -m 0644 "$TMP/xemonitor.desktop" "$AUTOSTART_DIR/xemonitor.desktop"
-        sudo_run chown -R "$REAL_USER" "$USER_HOME/.config/autostart" 2>/dev/null || true
+        sudo_run chown -R "$REAL_USER" "$AUTOSTART_DIR" 2>/dev/null || true
         log "autostart instalado ($AUTOSTART_DIR/xemonitor.desktop)."
 
         # Config central
-        CFG_DIR_USER="$USER_HOME/.config/xemonitor"
+        CFG_DIR_USER="$USER_XDG_CONFIG/xemonitor"
         sudo_run mkdir -p "$CFG_DIR_USER"
         # SEMPRE reescrita (patch v0.8.14): antes, o
         # `if [ ! -f ]` deixava server_mode/bridge_path/client_path stale
@@ -801,14 +801,19 @@ EOF
         # conf segue o modo escolhido pelo instalador.
         CONF_SERVER_MODE="systemd-system"
         [ "$SERVICE_MODE" = "user" ] && CONF_SERVER_MODE="systemd-user"
+        if [ "$SERVICE" = "0" ] || [ "$CLIENT_ONLY" = "1" ]; then CONF_SERVER_MODE="external"; fi
         cat > "$TMP/xemonitor-gui.conf" <<EOF
 tcp_host=127.0.0.1
 tcp_port=9000
 server_mode=${CONF_SERVER_MODE}
+source_mode=tcp
+serial_device=${DETECTED_DEVICE:-/dev/ttyUSB0}
 bridge_path=${BIN_DIR}/xemonitor-bridge
 client_path=${BIN_DIR}/xemonitor
 log_path=${CFG_DIR_USER}/xemonitor.log
 auto_start=true
+auto_enable=$([ "$SERVICE" = "1" ] && echo true || echo false)
+fake_scan_ms=
 tray_enabled=true
 EOF
         sudo_run install -m 0644 "$TMP/xemonitor-gui.conf" "$CFG_DIR_USER/xemonitor-gui.conf"
@@ -822,6 +827,7 @@ EOF
 [Unit]
 Description=XeMonitor GUI (bandeja)
 After=graphical-session.target
+PartOf=graphical-session.target
 
 [Service]
 Type=simple
@@ -830,7 +836,7 @@ Restart=on-failure
 RestartSec=3
 
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target
 EOF
         sudo_run install -d /etc/systemd/user
         sudo_run install -m 0644 "$TMP/xemonitor-gui.service" /etc/systemd/user/xemonitor-gui.service
@@ -882,7 +888,14 @@ if [ "$SERVICE" = "1" ] && [ "$CLIENT_ONLY" = "0" ]; then
             [ -d "$USER_HOME_U" ] || USER_HOME_U="$HOME"
             SERIAL_GROUP="uucp"
             getent group uucp >/dev/null 2>&1 || SERIAL_GROUP="dialout"
-            USER_UNIT_DIR="$USER_HOME_U/.config/systemd/user"
+            SG_BIN="$(command -v sg || true)"
+            if [ -n "$SG_BIN" ]; then
+                USER_BRIDGE_EXEC="${SG_BIN} ${SERIAL_GROUP} -c '${BIN_DIR}/xemonitor-bridge --http --device \"${DETECTED_DEVICE}\"'"
+            else
+                USER_BRIDGE_EXEC="${BIN_DIR}/xemonitor-bridge --http --device \"${DETECTED_DEVICE}\""
+                warn "'sg' nao encontrado; a unit usara os grupos efetivos apos o proximo login."
+            fi
+            USER_UNIT_DIR="${XDG_CONFIG_HOME:-$USER_HOME_U/.config}/systemd/user"
             sudo_run mkdir -p "$USER_UNIT_DIR"
             cat > "$TMP/xemonitor-bridge-user.service" <<UNITEOF
 [Unit]
@@ -891,7 +904,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/sg ${SERIAL_GROUP} -c '${BIN_DIR}/xemonitor-bridge --http --device "$DETECTED_DEVICE"'
+ExecStart=${USER_BRIDGE_EXEC}
 Restart=always
 RestartSec=3
 
@@ -904,19 +917,18 @@ UNITEOF
 
             # Guarda de conflito (KNOWN_ISSUES #23): servico de SISTEMA legado
             # segura a porta 9000 com Restart=always. Desativa ao migrar.
-            if systemctl is-active --quiet xemonitor-bridge 2>/dev/null; then
-                log "servico de sistema ativo (legado) -> parando/desabilitando (default e user unit)."
-                sudo_run systemctl stop xemonitor-bridge 2>/dev/null || true
-                sudo_run systemctl disable xemonitor-bridge 2>/dev/null || true
+            if systemctl is-active --quiet xemonitor-bridge 2>/dev/null || systemctl is-enabled --quiet xemonitor-bridge 2>/dev/null; then
+                log "servico de sistema presente -> parando/desabilitando (default e user unit)."
+                sudo_run systemctl disable --now xemonitor-bridge
             fi
 
             USER_XDG="XDG_RUNTIME_DIR=/run/user/$(id -u "$REAL_USER")"
             if [ "$DRY_RUN" = "1" ]; then
                 log "[dry-run] systemctl --user daemon-reload/enable/restart xemonitor-bridge (como ${REAL_USER})"
             else
-                sudo_user_run "$REAL_USER" env "$USER_XDG" systemctl --user daemon-reload >/dev/null 2>&1 || true
-                sudo_user_run "$REAL_USER" env "$USER_XDG" systemctl --user enable xemonitor-bridge >/dev/null 2>&1 || true
-                sudo_user_run "$REAL_USER" env "$USER_XDG" systemctl --user restart xemonitor-bridge 2>/dev/null || true
+                sudo_user_run "$REAL_USER" env "$USER_XDG" systemctl --user daemon-reload
+                sudo_user_run "$REAL_USER" env "$USER_XDG" systemctl --user enable xemonitor-bridge
+                sudo_user_run "$REAL_USER" env "$USER_XDG" systemctl --user restart xemonitor-bridge
             fi
             log "unit systemd de usuario habilitada e iniciada (bridge_mode=user)."
         else
@@ -942,27 +954,20 @@ EOF
             fi
             log "instalando servico systemd (sistema)..."
             sudo_run install -m 0644 "$SVC_UNIT" /etc/systemd/system/xemonitor-bridge.service
+            sudo_run sed -i "s|/usr/local/bin/xemonitor-bridge|${BIN_DIR}/xemonitor-bridge|g" /etc/systemd/system/xemonitor-bridge.service
             sudo_run systemctl daemon-reload
 
             # Guarda de conflito: se uma unit de USUARIO estiver ativa, para
             # (cliente do modo --system; espelho do run_xemonitor.sh --system).
             if [ -n "$REAL_USER" ] && [ "$REAL_USER" != "root" ] && id "$REAL_USER" >/dev/null 2>&1; then
-                if sudo_user_run "$REAL_USER" env XDG_RUNTIME_DIR="/run/user/$(id -u "$REAL_USER")" \
-                    systemctl --user is-active --quiet xemonitor-bridge 2>/dev/null; then
-                    log "unit de usuario ativa -> parando (modo --system)."
-                    sudo_user_run "$REAL_USER" env XDG_RUNTIME_DIR="/run/user/$(id -u "$REAL_USER")" \
-                        systemctl --user stop xemonitor-bridge 2>/dev/null || true
-                fi
+                log "desabilitando unit de usuario (modo --system)."
+                sudo_user_run "$REAL_USER" env XDG_RUNTIME_DIR="/run/user/$(id -u "$REAL_USER")" \
+                    systemctl --user disable --now xemonitor-bridge 2>/dev/null || true
             fi
 
-            if [ "$REINSTALL" = "1" ]; then
-                sudo_run systemctl restart xemonitor-bridge 2>/dev/null || true
-                log "servico systemd 'xemonitor-bridge' reiniciado."
-            else
-                sudo_run systemctl enable xemonitor-bridge >/dev/null 2>&1 || true
-                sudo_run systemctl start xemonitor-bridge 2>/dev/null || true
-                log "servico systemd 'xemonitor-bridge' instalado e iniciado."
-            fi
+            sudo_run systemctl enable --now xemonitor-bridge
+            sudo_run systemctl restart xemonitor-bridge
+            log "servico systemd 'xemonitor-bridge' habilitado e iniciado."
         fi
     elif [ "$INIT" = "openrc" ]; then
         if [ -f "$TMP/openrc/xemonitor-bridge" ]; then
@@ -1103,37 +1108,8 @@ if [ "$VALIDATE" = "1" ] && [ "$SERVICE" = "1" ] && [ "$INIT" != "none" ] && [ "
         fi
     fi
 
-    # 16f. Smoke test de leitura serial: roda o bridge em foreground por 5s
-    # e checa se houve bytes lidos. Se ZERO bytes, o servico pode estar
-    # rodando mas o scanner nao esta respondendo (DTR/RTS, driver errado,
-    # scanner em modo HID, cabo ruim, etc.). Patch 5.1.
-    #
-    # NAO falha o install (VALIDATION_FAILED=0) porque o usuario pode estar
-    # rodando em VM/container sem scanner fisico - apenas AVISA.
-    if [ -e "$DETECTED_DEVICE" ] && [ -x "$BIN_DIR/xemonitor-bridge" ]; then
-        log "smoke test de leitura serial (5s, foreground)..."
-        if command -v timeout >/dev/null 2>&1; then
-            # Captura a saida em arquivo (evita problemas com ${sudo_run}
-            # dentro de command substitution - o timeout 5s roda como root
-            # via sudo_run e escreve em /tmp/xm-smoke-<ts>.log).
-            SMOKE_LOG="/tmp/xm-smoke-$$.log"
-            sudo_run timeout 5 "$BIN_DIR/xemonitor-bridge" --device "$DETECTED_DEVICE" --tcp-port 9001 --verbose > "$SMOKE_LOG" 2>&1 || true
-            if [ -f "$SMOKE_LOG" ] && grep -q "serial read [1-9]" "$SMOKE_LOG"; then
-                log "smoke test OK: bridge leu bytes do scanner."
-            elif [ -f "$SMOKE_LOG" ] && grep -q "DTR+RTS nao confirmados" "$SMOKE_LOG"; then
-                warn "smoke test: DTR/RTS nao acionados (driver ou scanner pode nao responder)."
-                warn "  o bridge pode ler normalmente (veja KNOWN_ISSUES #5b) ou ficar mudo."
-                warn "  se o scanner nao responder apos bipar: verifique cabo USB, modo do scanner (Serial), e Programming Guide."
-            else
-                warn "smoke test: nenhum byte lido em 5s. Scanner nao respondeu."
-                warn "  verifique: (1) cabo USB de dados, (2) scanner em modo Serial, (3) CH340 conectado."
-                warn "  leia: ${BIN_DIR}/xemonitor-diagnose --check"
-            fi
-            rm -f "$SMOKE_LOG"
-        else
-            debug "smoke test pulado (timeout nao disponivel)."
-        fi
-    fi
+    # Não abrir um segundo bridge aqui: isso disputaria a serial e a porta com
+    # o serviço recém-iniciado. O teste de leitura física fica no diagnose.
 
     if [ "$VALIDATION_FAILED" = "1" ]; then
         warn "validacao pos-install detectou problemas (veja avisos acima)."
@@ -1269,3 +1245,8 @@ RESUMO+="${NL}"
 RESUMO+="  Para reconfigurar o scanner: ver AGENTS.md / TODO.md${NL}"
 RESUMO+="${C_CIANO}============================================================${C_NC}${NL}"
 printf "%b" "$RESUMO"
+
+# Nunca anunciar instalação saudável quando a validação habilitada falhou.
+if [ "$VALIDATE" = "1" ] && [ "${VALIDATION_FAILED:-0}" = "1" ]; then
+    exit 1
+fi

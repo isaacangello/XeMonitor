@@ -1,27 +1,31 @@
 #!/usr/bin/env bash
-# XeMonitor — encerra GUI + cliente + bridge (espelho do stop_bridge.bat).
-# Default: unit de USUÁRIO (sem sudo). Use --system p/ unit de sistema.
-# Uso: ./stop_xemonitor.sh [--system]
+# Encerra GUI + cliente + bridge. Use --system para a unit de sistema.
 set -euo pipefail
 
 SYSTEM_MODE=0
 [ "${1:-}" = "--system" ] && SYSTEM_MODE=1
+UNIT_NAME="${XEMONITOR_UNIT_NAME:-xemonitor-bridge}"
+CFG_DIR="${XEMONITOR_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/xemonitor}"
+
+kill_from_pidfile() {
+    local file="$1" expected="$2" pid comm
+    [ -f "$file" ] || return 0
+    pid="$(cat "$file" 2>/dev/null || true)"
+    case "$pid" in ''|*[!0-9]*) return 0 ;; esac
+    comm="$(ps -p "$pid" -o comm= 2>/dev/null | tr -d ' ' || true)"
+    if [ "$comm" = "$expected" ]; then kill -TERM "$pid" 2>/dev/null || true; fi
+}
 
 echo "Encerrando XeMonitor..."
-pkill -TERM -x xemonitor-gui 2>/dev/null || true
-sleep 1
-pkill -KILL -x xemonitor-gui 2>/dev/null || true
-pkill -TERM -x xemonitor 2>/dev/null || true
+kill_from_pidfile "$CFG_DIR/xemonitor-gui.pid" xemonitor-gui
+kill_from_pidfile "$CFG_DIR/xemonitor.pid" xemonitor
 
 if [ "$SYSTEM_MODE" = "1" ]; then
-    # Unit de sistema (root). Requer sudo.
-    sudo systemctl stop xemonitor-bridge 2>/dev/null || true
+    sudo systemctl stop xemonitor-bridge
 else
-    # Unit de usuário (padrão, sem sudo). Também tenta a de sistema (best-effort).
-    systemctl --user stop xemonitor-bridge 2>/dev/null || true
-    if systemctl is-active --quiet xemonitor-bridge 2>/dev/null; then
-        sudo systemctl stop xemonitor-bridge 2>/dev/null || true
+    systemctl --user stop "$UNIT_NAME" 2>/dev/null || true
+    if [ "$UNIT_NAME" = "xemonitor-bridge" ] && systemctl is-active --quiet xemonitor-bridge 2>/dev/null; then
+        sudo -n systemctl stop xemonitor-bridge 2>/dev/null || true
     fi
 fi
-
 echo "XeMonitor encerrado."

@@ -1,64 +1,45 @@
 #!/usr/bin/env bash
-# XeMonitor — status no Linux host (espelho do status_bridge.bat).
-# Uso: ./status_xemonitor.sh
-echo "========================================"
-echo " Status do XeMonitor (Linux host)"
-echo "========================================"
-echo
-
+# Status operacional; retorna 1 quando o modo configurado não está saudável.
+set -u
 CFG_DIR="${XEMONITOR_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/xemonitor}"
-# Log rotativo por data (xemonitor-YYYY-MM-DD.log); fallback p/ legado.
-LOG_FILE="$CFG_DIR/xemonitor-$(date +%Y-%m-%d).log"
-[ -f "$LOG_FILE" ] || LOG_FILE="$CFG_DIR/xemonitor.log"
+CONF="$CFG_DIR/xemonitor-gui.conf"
+UNIT_NAME="${XEMONITOR_UNIT_NAME:-xemonitor-bridge}"
+PORT="${XEMONITOR_TCP_PORT:-9000}"
+HTTP_PORT="${XEMONITOR_HTTP_PORT:-9001}"
+MODE="systemd-user"
+SOURCE="tcp"
+DEVICE="/dev/ttyUSB0"
+AUTO_ENABLE=1
+FAILED=0
 
-echo "--- Pasta central de config/log ---"
-echo "    $CFG_DIR"
-if [ -d "$CFG_DIR" ]; then
-    for f in xemonitor-gui.conf xemonitor-gui.pid xemonitor.pid; do
-        if [ -f "$CFG_DIR/$f" ]; then
-            printf "    [OK] %-20s %8s bytes\n" "$f" "$(stat -c %s "$CFG_DIR/$f" 2>/dev/null || echo '?')"
-        fi
-    done
-    if [ -f "$LOG_FILE" ]; then
-        printf "    [OK] %-20s %8s bytes\n" "$(basename "$LOG_FILE")" "$(stat -c %s "$LOG_FILE" 2>/dev/null || echo '?')"
+if [ -f "$CONF" ]; then
+    while IFS='=' read -r key value; do
+        case "$key" in
+            server_mode) MODE="${value%$'\r'}" ;;
+            source_mode) SOURCE="${value%$'\r'}" ;;
+            serial_device) DEVICE="${value%$'\r'}" ;;
+            tcp_port) PORT="${value%$'\r'}" ;;
+            auto_enable) [ "${value%$'\r'}" = "false" ] && AUTO_ENABLE=0 ;;
+        esac
+    done < "$CONF"
+fi
+
+echo "XeMonitor: source=$SOURCE mode=$MODE device=$DEVICE"
+if [ "$SOURCE" = "tcp" ] && [ "$MODE" != "external" ]; then
+    if [ "$MODE" = "systemd-system" ]; then
+        systemctl is-active --quiet xemonitor-bridge || FAILED=1
+        if [ "$AUTO_ENABLE" = "1" ]; then systemctl is-enabled --quiet xemonitor-bridge || FAILED=1; fi
+    else
+        systemctl --user is-active --quiet "$UNIT_NAME" || FAILED=1
+        if [ "$AUTO_ENABLE" = "1" ]; then systemctl --user is-enabled --quiet "$UNIT_NAME" || FAILED=1; fi
     fi
-    echo "    --- ultimas linhas do log ($(basename "$LOG_FILE")) ---"
-    tail -n 5 "$LOG_FILE" 2>/dev/null || echo "    (log ainda nao criado)"
-else
-    echo "    [AVISO] pasta de config ainda nao existe (roda ./run_xemonitor.sh)."
+    python3 -c "import socket,urllib.request; s=socket.create_connection(('127.0.0.1',$PORT),1); s.close(); urllib.request.urlopen('http://127.0.0.1:$HTTP_PORT/health',timeout=1).read()" 2>/dev/null || FAILED=1
 fi
-echo
 
-echo "--- Servico systemd 'xemonitor-bridge' ---"
-echo "  unit de SISTEMA (root):"
-systemctl status xemonitor-bridge --no-pager 2>&1 | grep -E "Loaded|Active|Main PID|CGroup" || true
-echo "  unit de USUARIO (padrao):"
-systemctl --user status xemonitor-bridge --no-pager 2>&1 | grep -E "Loaded|Active|Main PID|CGroup" || true
-echo
-
-echo "--- xemonitor-gui ---"
-if pgrep -x xemonitor-gui >/dev/null 2>&1; then
-    echo "[OK] xemonitor-gui rodando."
-else
-    echo "[OFF] xemonitor-gui nao esta rodando."
+for process in xemonitor-gui xemonitor; do
+    if pgrep -x "$process" >/dev/null 2>&1; then echo "[OK] $process rodando."; else echo "[OFF] $process parado."; fi
+done
+if [ "$SOURCE" = "serial" ]; then
+    if [ -e "$DEVICE" ]; then echo "[OK] $DEVICE existe."; else echo "[ERRO] $DEVICE não existe."; FAILED=1; fi
 fi
-echo
-
-echo "--- cliente (xemonitor --tcp) ---"
-if pgrep -x xemonitor >/dev/null 2>&1; then
-    echo "[OK] cliente conectando."
-else
-    echo "[OFF] cliente nao esta rodando."
-fi
-echo
-
-echo "--- /dev/ttyUSB0 ---"
-ls -la /dev/ttyUSB0 2>&1
-echo
-
-echo "--- grupos de acesso serial ---"
-if id -nG | tr ' ' '\n' | grep -qE "uucp|dialout"; then
-    echo "[OK] grupo uucp/dialout presente."
-else
-    echo "[AVISO] usuario nao esta em uucp/dialout (relogin ou 'sg uucp')."
-fi
+exit "$FAILED"

@@ -93,6 +93,10 @@ if [ -n "$REAL_USER" ] && [ "$REAL_USER" != "root" ] && id "$REAL_USER" >/dev/nu
 fi
 
 # ---------- 1. encerrar processos em execucao ----------
+if [ "$INIT" = "systemd" ] && [ -n "$REAL_USER" ] && [ "$REAL_USER" != "root" ] && id "$REAL_USER" >/dev/null 2>&1; then
+    sudo_user_run "$REAL_USER" env XDG_RUNTIME_DIR="/run/user/$(id -u "$REAL_USER")" \
+        systemctl --user disable --now xemonitor-gui xemonitor-bridge 2>/dev/null || true
+fi
 log "encerrando instancias de xemonitor/xemonitor-gui..."
 pkill -TERM -x xemonitor-gui 2>/dev/null || true
 pkill -TERM -x xemonitor 2>/dev/null || true
@@ -110,10 +114,13 @@ if [ "$INIT" = "systemd" ]; then
     fi
     if [ -f /etc/systemd/user/xemonitor-gui.service ]; then
         log "removendo a unit systemd de usuario 'xemonitor-gui'..."
-        sudo_run systemctl --user disable xemonitor-gui 2>/dev/null || true
+        if [ -n "$REAL_USER" ] && [ "$REAL_USER" != "root" ] && id "$REAL_USER" >/dev/null 2>&1; then
+            sudo_user_run "$REAL_USER" env XDG_RUNTIME_DIR="/run/user/$(id -u "$REAL_USER")" \
+                systemctl --user disable --now xemonitor-gui 2>/dev/null || true
+        fi
         sudo_run rm -f /etc/systemd/user/xemonitor-gui.service
     fi
-    USER_BRIDGE_UNIT="${USER_HOME}/.config/systemd/user/xemonitor-bridge.service"
+    USER_BRIDGE_UNIT="${XDG_CONFIG_HOME:-$USER_HOME/.config}/systemd/user/xemonitor-bridge.service"
     if [ -f "$USER_BRIDGE_UNIT" ]; then
         log "removendo a unit systemd de USUARIO do bridge..."
         if [ -n "$REAL_USER" ] && [ "$REAL_USER" != "root" ] && id "$REAL_USER" >/dev/null 2>&1; then
@@ -123,6 +130,10 @@ if [ "$INIT" = "systemd" ]; then
         sudo_run rm -f "$USER_BRIDGE_UNIT"
     fi
     sudo_run systemctl daemon-reload >/dev/null 2>&1 || true
+    if [ -n "$REAL_USER" ] && [ "$REAL_USER" != "root" ] && id "$REAL_USER" >/dev/null 2>&1; then
+        sudo_user_run "$REAL_USER" env XDG_RUNTIME_DIR="/run/user/$(id -u "$REAL_USER")" \
+            systemctl --user daemon-reload >/dev/null 2>&1 || true
+    fi
 elif [ "$INIT" = "openrc" ]; then
     if [ -f /etc/init.d/xemonitor-bridge ]; then
         log "parando e removendo o servico OpenRC 'xemonitor-bridge'..."
@@ -170,9 +181,10 @@ if [ -f "${PREFIX}/share/applications/xemonitor.desktop" ]; then
     log "removendo desktop entry..."
     sudo_run rm -f "${PREFIX}/share/applications/xemonitor.desktop"
 fi
-if [ -f "$USER_HOME/.config/autostart/xemonitor.desktop" ]; then
+USER_AUTOSTART="${XDG_CONFIG_HOME:-$USER_HOME/.config}/autostart/xemonitor.desktop"
+if [ -f "$USER_AUTOSTART" ]; then
     log "removendo autostart do usuario..."
-    sudo_run rm -f "$USER_HOME/.config/autostart/xemonitor.desktop"
+    sudo_run rm -f "$USER_AUTOSTART"
 fi
 ICON_DST="${PREFIX}/share/icons/hicolor/scalable/apps/xemonitor.svg"
 ICON_PNG_DST="${PREFIX}/share/icons/hicolor/512x512/apps/xemonitor.png"
@@ -194,7 +206,6 @@ fi
 # ---------- 6. purge: remover config + logs ----------
 if [ "$PURGE" = "1" ]; then
     CFG_DIR="${XEMONITOR_CONFIG_DIR:-$USER_HOME/.config/xemonitor}"
-    [ "${XEMONITOR_CONFIG_DIR:-}" != "" ] && CFG_DIR="${XEMONITOR_CONFIG_DIR}/xemonitor"
     if [ -d "$CFG_DIR" ]; then
         log "--purge: removendo ${CFG_DIR}/ (config, logs e pids)..."
         sudo_run rm -rf "$CFG_DIR"

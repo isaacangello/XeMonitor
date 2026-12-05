@@ -23,10 +23,10 @@ mkdir -p "$CFG_DIR"
 # Entrypoint instalado pelo install.sh (run_xemonitor). Busca o binário de
 # controle; em sistemas ainda não instalados (repo), o próprio diretório.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -x /usr/local/bin/run_xemonitor ]; then
-    ENTRY=/usr/local/bin/run_xemonitor
-elif [ -x "$HERE/run_xemonitor" ]; then
+if [ -x "$HERE/run_xemonitor" ]; then
     ENTRY="$HERE/run_xemonitor"
+elif [ -x /usr/local/bin/run_xemonitor ]; then
+    ENTRY=/usr/local/bin/run_xemonitor
 else
     echo "[xemonitor-autostart] run_xemonitor não encontrado" >&2
     exit 1

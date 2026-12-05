@@ -18,6 +18,16 @@ BIN="$REPO_DIR/zig-out/bin"
 SERIAL="/dev/ttyUSB0"
 PORT=9000
 CFG_DIR="${XEMONITOR_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/xemonitor}"
+SOURCE_MODE="tcp"
+if [ -f "$CFG_DIR/xemonitor-gui.conf" ]; then
+    while IFS='=' read -r key value; do
+        case "$key" in
+            source_mode) SOURCE_MODE="${value%$'\r'}" ;;
+            serial_device) SERIAL="${value%$'\r'}" ;;
+            tcp_port) PORT="${value%$'\r'}" ;;
+        esac
+    done < "$CFG_DIR/xemonitor-gui.conf"
+fi
 # Log rotativo por data (xemonitor-YYYY-MM-DD.log); fallback p/ legado.
 LOG="$CFG_DIR/xemonitor-$(date +%Y-%m-%d).log"
 [ -f "$LOG" ] || LOG="$CFG_DIR/xemonitor.log"
@@ -42,7 +52,7 @@ report() {
 }
 
 check_device() {
-    echo "--- /dev/ttyUSB0 (CH340) ---"
+    echo "--- $SERIAL (CH340) ---"
     if [ ! -e "$SERIAL" ]; then
         report ERRO "$SERIAL não existe. Conecte o scanner (CH340) e confira: lsusb | grep -i ch340"
         return
@@ -73,22 +83,49 @@ check_groups() {
 }
 
 check_bridge() {
-    echo "--- serviço systemd 'xemonitor-bridge' (sistema) ---"
-    if ! systemctl cat xemonitor-bridge >/dev/null 2>&1; then
-        report ERRO "unit não existe. Instale via install.sh (systemd system) ou ./run_xemonitor.sh."
+    if [ "$SOURCE_MODE" = "serial" ]; then
+        report INFO "modo serial direta: bridge/TCP intencionalmente desabilitado."
         echo
         return
     fi
-    if systemctl is-active --quiet xemonitor-bridge; then
-        report OK "unit active."
+    local scope="system"
+    if systemctl --user is-active --quiet xemonitor-bridge; then
+        scope="user"
+    elif systemctl is-active --quiet xemonitor-bridge; then
+        scope="system"
+    elif systemctl --user cat xemonitor-bridge >/dev/null 2>&1; then
+        scope="user"
+    fi
+    echo "--- serviço systemd 'xemonitor-bridge' ($scope) ---"
+    if [ "$scope" = "user" ]; then
+        if systemctl --user is-active --quiet xemonitor-bridge; then
+            report OK "unit de usuário active."
+        else
+            report ERRO "unit de usuário não está active."
+            report INFO "Correção: systemctl --user restart xemonitor-bridge"
+            echo
+            return
+        fi
+    elif systemctl cat xemonitor-bridge >/dev/null 2>&1; then
+        if systemctl is-active --quiet xemonitor-bridge; then
+            report OK "unit de sistema active."
+        else
+            report ERRO "unit de sistema não está active."
+            report INFO "Correção: pkexec systemctl restart xemonitor-bridge"
+            echo
+            return
+        fi
     else
-        report ERRO "unit não está active (status: $(systemctl is-active xemonitor-bridge))."
-        report INFO "Correção: pkexec systemctl restart xemonitor-bridge"
+        report ERRO "unit não existe nos escopos user/system. Rode run_xemonitor start."
         echo
         return
     fi
     local pid
-    pid="$(systemctl show -p MainPID --value xemonitor-bridge)"
+    if [ "$scope" = "user" ]; then
+        pid="$(systemctl --user show -p MainPID --value xemonitor-bridge)"
+    else
+        pid="$(systemctl show -p MainPID --value xemonitor-bridge)"
+    fi
     if [ "$pid" = "0" ] || [ ! -d "/proc/$pid" ]; then
         report ERRO "MainPID=$pid inválido."
         return
@@ -103,6 +140,7 @@ check_bridge() {
 }
 
 check_port() {
+    if [ "$SOURCE_MODE" = "serial" ]; then return; fi
     echo "--- porta TCP $PORT ---"
     if ! ss -tln 2>/dev/null | grep -q ":$PORT"; then
         report ERRO "porta $PORT não está escutando."

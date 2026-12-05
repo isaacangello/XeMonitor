@@ -1,180 +1,293 @@
 #!/usr/bin/env bash
-# XeMonitor — Ponto de entrada estável no Linux (default: systemd-user, zero sudo)
-# Uso: ./run_xemonitor.sh [--replace] [--system] [--user-bridge] [--fake-scan MS] [--no-enable]
-#
-# --replace       : Reset total (para instâncias antigas via systemd/pkill, reescreve config)
-# --system        : Usa unit de SISTEMA (root, sobrevive ao logout). Exige senha sudo.
-#                   Default: unit de USUÁRIO (sg uucp, sem sudo — usuário precisa estar em uucp).
-# --user-bridge   : Bridge roda como child do script (sem systemd, modo dev)
-# --fake-scan MS  : Gera scans fake a cada MS ms (só com --user-bridge)
-# --no-enable     : Pula 'systemctl enable' (unit não persiste no boot)
+# XeMonitor — ponto de entrada único no Linux.
+# O autostart lê a configuração persistida; flags da linha de comando têm precedência.
 
 set -euo pipefail
 
-# ==========================================
-# Configurações
-# ==========================================
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN_DIR="/usr/local/bin"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -n "${XEMONITOR_BIN_DIR:-}" ]; then
+    BIN_DIR="$XEMONITOR_BIN_DIR"
+elif [ -x "$SCRIPT_DIR/xemonitor" ] && [ -x "$SCRIPT_DIR/xemonitor-bridge" ]; then
+    BIN_DIR="$SCRIPT_DIR"
+elif [ -x "$SCRIPT_DIR/zig-out/bin/xemonitor" ]; then
+    BIN_DIR="$SCRIPT_DIR/zig-out/bin"
+else
+    BIN_DIR=/usr/local/bin
+fi
 CFG_DIR="${XEMONITOR_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/xemonitor}"
 CONF="$CFG_DIR/xemonitor-gui.conf"
-PORT=9000
+USER_UNIT_DIR="${XEMONITOR_USER_UNIT_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}"
+UNIT_NAME="${XEMONITOR_UNIT_NAME:-xemonitor-bridge}"
+TCP_HOST="${XEMONITOR_TCP_HOST:-127.0.0.1}"
+PORT="${XEMONITOR_TCP_PORT:-9000}"
+HTTP_PORT="${XEMONITOR_HTTP_PORT:-9001}"
 
-REPLACE=1          # Sempre ativo (estilo kwin --replace)
-SYSTEM_MODE=0      # --system  (unit de sistema/root)  [default: user]
-USER_BRIDGE=0      # --user-bridge
-FAKE_SCAN=         # --fake-scan MS
-AUTO_ENABLE=1      # --no-enable desliga
+SOURCE_MODE="tcp"
+SYSTEM_MODE=0
+SYSTEM_RECONFIGURE=0
+SERVER_MODE="systemd-user"
+DETECTED_DEVICE="/dev/ttyUSB0"
+DEVICE_EXPLICIT=0
+AUTO_ENABLE=1
+FAKE_SCAN=""
+RUN_GUI=1
+RUN_CLIENT=1
+BRIDGE_ONLY=0
+INJECTOR=""
 
-# Parse args - usando while para suportar shift corretamente
+mkdir -p "$CFG_DIR"
+if [ -f "$CONF" ]; then
+    while IFS='=' read -r key value; do
+        value="${value%$'\r'}"
+        case "$key" in
+            source_mode) SOURCE_MODE="$value" ;;
+            tcp_host) TCP_HOST="$value" ;;
+            serial_device) DETECTED_DEVICE="$value"; DEVICE_EXPLICIT=1 ;;
+            server_mode) SERVER_MODE="$value" ;;
+            tcp_port) PORT="$value" ;;
+            auto_enable) [ "$value" = "false" ] && AUTO_ENABLE=0 ;;
+            fake_scan_ms) FAKE_SCAN="$value" ;;
+        esac
+    done < "$CONF"
+fi
+[ "$SERVER_MODE" = "systemd-system" ] && SYSTEM_MODE=1
+
+usage() {
+    cat <<EOF
+Uso: $0 [opções]
+
+  --source tcp|serial  Seleciona bridge/TCP ou serial direta (persistido).
+  --system             Usa a unit systemd de sistema (persistido).
+  --user               Usa a unit systemd de usuário (persistido; default).
+  --external           Não gerencia bridge; conecta ao TCP configurado.
+  --device PATH        Dispositivo serial (persistido).
+  --fake-scan MS       Bridge simulado, sem abrir a serial física (persistido).
+  --no-fake-scan       Volta a usar o scanner físico.
+  --no-enable          Não habilita a unit para novas sessões/boot (persistido).
+  --enable             Reativa a unit para novas sessões/boot (persistido).
+  --bridge-only        Sobe e valida apenas o bridge; útil para testes.
+  --no-gui             Executa o cliente em foreground, sem GUI.
+  --inject NAME        Injetor do modo --no-gui: uinput, ydotool, xdotool, none.
+  --replace            Reinicia o bridge antes de abrir a GUI (default).
+  --help               Mostra esta ajuda.
+
+Variáveis de isolamento para testes: XEMONITOR_BIN_DIR, XEMONITOR_CONFIG_DIR,
+XEMONITOR_USER_UNIT_DIR, XEMONITOR_UNIT_NAME, XEMONITOR_TCP_PORT e
+XEMONITOR_HTTP_PORT.
+EOF
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
-        --replace)       REPLACE=1 ;;
-        --system)        SYSTEM_MODE=1 ;;
-        --user-bridge)   USER_BRIDGE=1 ;;
-        --fake-scan)     FAKE_SCAN="${2:-400}"; shift ;;
-        --no-enable)     AUTO_ENABLE=0 ;;
-        --help|-h)
-            cat <<EOF
-Uso: $0 [--replace] [--system] [--user-bridge] [--fake-scan MS] [--no-enable]
-
-Opções:
-  --replace       Reset total: para instâncias antigas, reescreve config,
-                  reinicia o bridge (padrão, sempre ativo).
-  --system        Usa o bridge como unit de SISTEMA (root). Sobrevive ao
-                  logout, mas exige senha sudo. DEFAULT é unit de usuário
-                  (sem sudo; requer pertencer ao grupo 'uucp'/'dialout').
-  --user-bridge   Bridge roda como child do script (sem systemd, modo dev).
-                  Requer --fake-scan para gerar dados de teste.
-  --fake-scan MS  Gera scans fake 'TEST<n>' a cada MS milissegundos
-                  (só funciona com --user-bridge).
-  --no-enable     Não faz 'systemctl enable' (unit não persiste no boot).
-  --help, -h      Mostra esta ajuda.
-EOF
-            exit 0
-            ;;
-        *) echo "[ERRO] Opção desconhecida: $1"; exit 1 ;;
+        --source)
+            [ $# -ge 2 ] || { echo "[ERRO] --source exige tcp ou serial" >&2; exit 2; }
+            SOURCE_MODE="$2"; shift ;;
+        --system) SYSTEM_MODE=1; SYSTEM_RECONFIGURE=1; SERVER_MODE="systemd-system" ;;
+        --user) SYSTEM_MODE=0; SERVER_MODE="systemd-user" ;;
+        --external) SYSTEM_MODE=0; SERVER_MODE="external" ;;
+        --device)
+            [ $# -ge 2 ] || { echo "[ERRO] --device exige um caminho" >&2; exit 2; }
+            DETECTED_DEVICE="$2"; DEVICE_EXPLICIT=1; SYSTEM_RECONFIGURE=1; shift ;;
+        --fake-scan)
+            [ $# -ge 2 ] || { echo "[ERRO] --fake-scan exige intervalo em ms" >&2; exit 2; }
+            FAKE_SCAN="$2"; SYSTEM_RECONFIGURE=1; shift ;;
+        --no-fake-scan) FAKE_SCAN=""; SYSTEM_RECONFIGURE=1 ;;
+        --no-enable) AUTO_ENABLE=0; SYSTEM_RECONFIGURE=1 ;;
+        --enable) AUTO_ENABLE=1; SYSTEM_RECONFIGURE=1 ;;
+        --bridge-only) RUN_GUI=0; RUN_CLIENT=0; BRIDGE_ONLY=1 ;;
+        --no-gui) RUN_GUI=0 ;;
+        --inject)
+            [ $# -ge 2 ] || { echo "[ERRO] --inject exige um nome" >&2; exit 2; }
+            INJECTOR="$2"; shift ;;
+        --replace) SYSTEM_RECONFIGURE=1 ;;
+        --user-bridge)
+            echo "[ERRO] --user-bridge foi removido: use o modo systemd com --fake-scan para testes." >&2
+            exit 2 ;;
+        --help|-h) usage; exit 0 ;;
+        *) echo "[ERRO] Opção desconhecida: $1" >&2; exit 2 ;;
     esac
     shift
 done
 
-# ==========================================
-# Helpers
-# ==========================================
+case "$SOURCE_MODE" in tcp|serial) ;; *) echo "[ERRO] source_mode inválido: $SOURCE_MODE" >&2; exit 2 ;; esac
+case "$SERVER_MODE" in systemd-user|systemd-system|external) ;; *) echo "[ERRO] server_mode inválido: $SERVER_MODE" >&2; exit 2 ;; esac
+case "$INJECTOR" in ""|uinput|ydotool|xdotool|none) ;; *) echo "[ERRO] injetor inválido: $INJECTOR" >&2; exit 2 ;; esac
+if [ "$SOURCE_MODE" = "serial" ] && [ -n "$FAKE_SCAN" ]; then
+    echo "[ERRO] --fake-scan pertence ao modo TCP; para serial direta use um PTY." >&2
+    exit 2
+fi
+
+# Serializa starts concorrentes, sem manter o lock no GUI/cliente após exec.
+exec 9>"$CFG_DIR/.start.lock"
+if command -v flock >/dev/null 2>&1; then flock -x 9; fi
+
+save_config() {
+    cat > "$CONF" <<EOF
+tcp_host=$TCP_HOST
+tcp_port=$PORT
+server_mode=$SERVER_MODE
+source_mode=$SOURCE_MODE
+serial_device=$DETECTED_DEVICE
+bridge_path=$BIN_DIR/xemonitor-bridge
+client_path=$BIN_DIR/xemonitor
+log_path=$CFG_DIR/xemonitor.log
+auto_start=true
+auto_enable=$([ "$AUTO_ENABLE" = "1" ] && echo true || echo false)
+fake_scan_ms=$FAKE_SCAN
+tray_enabled=true
+EOF
+}
+
 detect_ch340_device() {
-    for d in /dev/serial/by-id/usb-1a86*; do [ -e "$d" ] && echo "$d" && return 0; done
-    for tty in /dev/ttyUSB*; do
-        [ -e "$tty" ] && udevadm info -a -n "$tty" 2>/dev/null | grep -q "1a86" && echo "$tty" && return 0
+    local d tty
+    for d in /dev/serial/by-id/usb-1a86*; do
+        if [ -e "$d" ]; then echo "$d"; return 0; fi
     done
-    [ -e /dev/ttyUSB0 ] && echo "/dev/ttyUSB0" && return 0
+    for tty in /dev/ttyUSB*; do
+        if [ -e "$tty" ] && udevadm info -a -n "$tty" 2>/dev/null | grep -q "1a86"; then
+            echo "$tty"; return 0
+        fi
+    done
+    if [ -e /dev/ttyUSB0 ]; then echo /dev/ttyUSB0; return 0; fi
     return 1
 }
 
 test_dtr_rts() {
+    command -v python3 >/dev/null 2>&1 || return 0
+    [ -e "$1" ] || return 0
     python3 -c "
 import os, fcntl, struct, time
-TIOCM_DTR=0x002; TIOCM_RTS=0x004
-TIOCM_BIS=0x5416  # TIOCMBIS (set bits). ATENCAO: 0x5417 e TIOCMBIC (clear).
-TIOCM_GET=0x5415
-fd=os.open('$1', os.O_RDWR|os.O_NOCTTY)
+fd=os.open('$1', os.O_RDWR|os.O_NOCTTY|os.O_NONBLOCK)
 try:
-    fcntl.ioctl(fd, TIOCM_BIS, struct.pack('I', TIOCM_DTR|TIOCM_RTS))
+    fcntl.ioctl(fd, 0x5416, struct.pack('I', 0x002|0x004))
     time.sleep(0.2)
-    s=struct.unpack('I', fcntl.ioctl(fd, TIOCM_GET, struct.pack('I',0)))[0]
-    ok=(s & (TIOCM_DTR|TIOCM_RTS)) == (TIOCM_DTR|TIOCM_RTS)
-    os.close(fd); exit(0 if ok else 1)
-except OSError: exit(1)
-" 2>/dev/null
+finally:
+    os.close(fd)
+" 2>/dev/null || echo "[AVISO] Não foi possível confirmar DTR/RTS em $1."
 }
 
-in_group_serial() {
-    # True se o usuário efetivo pertence a um grupo que pode abrir a serial.
-    id -nG | tr ' ' '\n' | grep -qE "^(uucp|dialout)$"
+serial_group() {
+    local group effective account
+    effective="$(id -nG)"
+    account="$(id -nG "$(id -un)")"
+    for group in uucp dialout; do
+        if printf '%s\n' "$effective" | tr ' ' '\n' | grep -qx "$group"; then
+            echo "$group"; return 0
+        fi
+    done
+    for group in uucp dialout; do
+        if printf '%s\n' "$account" | tr ' ' '\n' | grep -qx "$group"; then
+            echo "$group"; return 0
+        fi
+    done
+    # Sem grupo: degrada sem wrapper. A regra udev do instalador (MODE=0666)
+    # garante o acesso ao device; o sg/SupplementaryGroups só é necessário
+    # quando a distribuição não aplica MODE=0666.
+    echo "[AVISO] $(id -un) não pertence a uucp/dialout; seguindo sem grupo serial (depende da regra udev 0666)." >&2
+    return 0
 }
 
-disable_usb_autosuspend() {
-    local dev="$1"
-    local syspath
-    syspath=$(udevadm info -q path -n "$dev" 2>/dev/null) || return 0
-    # Sobe 3 níveis: ttyUSBx → usb_interface → usb_device
-    local usb_dev
-    usb_dev=$(dirname "$(dirname "/sys$syspath")")
-    if [ -f "$usb_dev/power/control" ]; then
-        echo "on" 2>/dev/null > "$usb_dev/power/control"              || true
-        echo "-1" 2>/dev/null > "$usb_dev/power/autosuspend_delay_ms" || true
-        echo "[INFO] USB autosuspend desabilitado em $usb_dev"
+systemd_quote() {
+    local value="${1//\\/\\\\}"
+    value="${value//\"/\\\"}"
+    printf '"%s"' "$value"
+}
+
+bridge_exec_line() {
+    local serial_group_name="$1" arg quoted line=""
+    shift
+    local -a args=("$@")
+    if [ -n "$serial_group_name" ]; then
+        local cmd sg_path
+        printf -v cmd '%q ' "${args[@]}"
+        sg_path="$(command -v sg || true)"
+        [ -n "$sg_path" ] || { echo "[ERRO] 'sg' é necessário até o próximo login aplicar o grupo serial." >&2; return 1; }
+        printf -v quoted '%s' "$(systemd_quote "$cmd")"
+        line="$sg_path $(systemd_quote "$serial_group_name") -c $quoted"
+    else
+        for arg in "${args[@]}"; do
+            quoted="$(systemd_quote "$arg")"
+            line+="$quoted "
+        done
+    fi
+    printf '%s' "$line"
+}
+
+stop_conflicting_system_unit() {
+    # Units de teste isoladas nunca tocam no serviço real.
+    [ "$UNIT_NAME" = "xemonitor-bridge" ] || return 0
+    # Nunca chama sudo no caminho user a menos que exista algo habilitado/ativo.
+    if systemctl is-active --quiet xemonitor-bridge 2>/dev/null || systemctl is-enabled --quiet xemonitor-bridge 2>/dev/null; then
+        sudo -n systemctl disable --now xemonitor-bridge 2>/dev/null || true
+    fi
+    if systemctl is-active --quiet xemonitor-bridge 2>/dev/null; then
+        echo "[ERRO] A unit de sistema continua ativa e disputaria a serial/porta." >&2
+        echo "       Rode: sudo systemctl disable --now xemonitor-bridge" >&2
+        return 1
     fi
 }
 
-require_sudo() {
-    # Se nao houver sudo sem senha, falha com instrucao clara.
+start_user_bridge() {
+    stop_conflicting_system_unit
+    mkdir -p "$USER_UNIT_DIR"
+    local group="" exec_line
+    if [ -z "$FAKE_SCAN" ]; then
+        group="$(serial_group)"
+        if id -nG | tr ' ' '\n' | grep -qx "$group"; then group=""; fi
+    fi
+    local -a args=("$BIN_DIR/xemonitor-bridge" --http --http-port "$HTTP_PORT" --tcp-port "$PORT" --device "$DETECTED_DEVICE")
+    [ -n "$FAKE_SCAN" ] && args+=(--fake-scan "$FAKE_SCAN")
+    exec_line="$(bridge_exec_line "$group" "${args[@]}")"
+    cat > "$USER_UNIT_DIR/$UNIT_NAME.service" <<UNIT
+[Unit]
+Description=XeMonitor serial-to-TCP bridge [user]
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=$exec_line
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+UNIT
+    systemctl --user daemon-reload
+    if [ "$AUTO_ENABLE" = "1" ]; then
+        systemctl --user enable "$UNIT_NAME" >/dev/null
+    else
+        systemctl --user disable "$UNIT_NAME" >/dev/null 2>&1 || true
+    fi
+    systemctl --user restart "$UNIT_NAME"
+}
+
+start_system_bridge() {
+    # Após reboot a unit já está ativa: o login só precisa abrir o cliente/GUI,
+    # sem renovar sudo nem reiniciar um bridge saudável.
+    if [ "$SYSTEM_RECONFIGURE" = "0" ] && systemctl is-active --quiet xemonitor-bridge 2>/dev/null; then
+        systemctl --user disable --now "$UNIT_NAME" 2>/dev/null || true
+        return 0
+    fi
     if ! sudo -n true 2>/dev/null; then
-        echo "[ERRO] --system exige sudo (senha). Rode no terminal com 'sudo -v' primeiro"
-        echo "       ou use o modo padrão (unit de usuário, sem sudo)."
+        echo "[ERRO] --system exige sudo -n. Rode 'sudo -v' no terminal primeiro." >&2
         exit 1
     fi
-}
-
-# ==========================================
-# 0. Detect Device + Teste DTR/RTS
-# ==========================================
-DETECTED_DEVICE="$(detect_ch340_device)" || DETECTED_DEVICE="/dev/ttyUSB0"
-echo "[INFO] Device detectado: $DETECTED_DEVICE"
-
-if ! test_dtr_rts "$DETECTED_DEVICE"; then
-    echo "[AVISO] DTR/RTS NÃO suportado pelo kernel driver (ch341)."
-    echo "         Scanner físico NÃO vai transmitir. Use --fake-scan para testar."
-fi
-
-disable_usb_autosuspend "$DETECTED_DEVICE"
-
-if [ "$USER_BRIDGE" = "0" ] && [ "$SYSTEM_MODE" = "0" ] && ! in_group_serial; then
-    echo "[ERRO] Você não está em uucp/dialout. Sem isso o bridge não abre a serial."
-    echo "       Rode: sudo usermod -aG uucp \$USER  (e faça logout/login),"
-    echo "       ou use '--system' (bridge como root)."
-    exit 1
-fi
-
-# ==========================================
-# 1. --replace: Reset Total (kwin --replace style)
-# ==========================================
-if [ "$REPLACE" = "1" ]; then
-    echo "[INFO] --replace: parando instâncias antigas..."
-    # Para ambas as units de forma best-effort (user unit nao precisa de sudo).
-    systemctl --user stop xemonitor-bridge 2>/dev/null || true
-    sudo systemctl stop xemonitor-bridge 2>/dev/null || true
-    # pkill aceita UM padrao (KNOWN_ISSUES #33): separado por processo.
-    pkill -TERM -x xemonitor-gui 2>/dev/null || true
-    pkill -TERM -x xemonitor 2>/dev/null || true
-    sleep 0.5
-    pkill -KILL -x xemonitor-gui 2>/dev/null || true
-    pkill -KILL -x xemonitor 2>/dev/null || true
-    rm -f /run/user/$UID/xemonitor*.pid /run/xemonitor*.pid 2>/dev/null || true
-fi
-
-# ==========================================
-# 2. Modo do bridge: user (default) vs system (--system)
-# ==========================================
-if [ "$USER_BRIDGE" = "1" ]; then
-    # Modo dev: bridge como child do script (sem systemd). Nada a instalar.
-    : >/dev/null
-elif [ "$SYSTEM_MODE" = "1" ]; then
-    require_sudo
-
-    # 2a. Device Config (sistema)
+    systemctl --user disable --now "$UNIT_NAME" 2>/dev/null || true
     sudo mkdir -p /etc/xemonitor
     printf 'DEVICE=%s\n' "$DETECTED_DEVICE" | sudo tee /etc/xemonitor/device >/dev/null
-
-    # 2b. Systemd Unit de SISTEMA (--http + device explícito)
+    local -a args=("$BIN_DIR/xemonitor-bridge" --http --http-port "$HTTP_PORT" --tcp-port "$PORT" --device "$DETECTED_DEVICE")
+    [ -n "$FAKE_SCAN" ] && args+=(--fake-scan "$FAKE_SCAN")
+    local cmd
+    cmd="$(bridge_exec_line "" "${args[@]}")"
     sudo tee /etc/systemd/system/xemonitor-bridge.service >/dev/null <<UNIT
 [Unit]
-Description=XeMonitor serial-to-TCP bridge (Honeywell 1900 / CH340)
+Description=XeMonitor serial-to-TCP bridge
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/bin/bash -c 'set -a; source /etc/xemonitor/device 2>/dev/null; set +a; exec /usr/local/bin/xemonitor-bridge --http --device "\${DEVICE:-/dev/ttyUSB0}"'
+ExecStart=$cmd
 Restart=always
 RestartSec=3
 
@@ -182,140 +295,72 @@ RestartSec=3
 WantedBy=multi-user.target
 UNIT
     sudo systemctl daemon-reload
-
-    # Guarda de conflito: se o unit de usuário estiver ativo, para.
-    if systemctl --user is-active --quiet xemonitor-bridge 2>/dev/null; then
-        echo "[INFO] Unit de usuário ativo -> parando (modo --system)."
-        systemctl --user stop xemonitor-bridge 2>/dev/null || true
-    fi
-
-    # 2c. Auto-enable (default on, --no-enable pula)
     if [ "$AUTO_ENABLE" = "1" ]; then
-        sudo systemctl enable xemonitor-bridge >/dev/null 2>&1 || true
+        sudo systemctl enable xemonitor-bridge >/dev/null
+    else
+        sudo systemctl disable xemonitor-bridge >/dev/null 2>&1 || true
     fi
-
-    # 2d. Sobe Bridge (system)
-    echo "[INFO] Subindo bridge via systemd (system)..."
     sudo systemctl restart xemonitor-bridge
+}
 
-    SERVER_MODE="systemd-system"
-else
-    # MODO PADRÃO: unit de USUÁRIO (sg uucp, sem sudo)
-    USER_UNIT_DIR="$HOME/.config/systemd/user"
-    mkdir -p "$USER_UNIT_DIR"
-
-    # Grava o device detectado DIRETO no unit (evita /etc/xemonitor, root-only).
-    cat > "$USER_UNIT_DIR/xemonitor-bridge.service" <<UNIT
-[Unit]
-Description=XeMonitor serial-to-TCP bridge (Honeywell 1900 / CH340) [user]
-After=network-online.target
-
-[Service]
-Type=simple
-ExecStart=/usr/bin/sg uucp -c '/usr/local/bin/xemonitor-bridge --http --device "$DETECTED_DEVICE"'
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=default.target
-UNIT
-
-    # Guarda de conflito: se o unit de SISTEMA estiver ativo (root, Restart=always),
-    # a 9000 fica presa. Tenta parar best-effort; se continuar ativa, erro claro.
-    if systemctl is-active --quiet xemonitor-bridge 2>/dev/null; then
-        echo "[INFO] Unit de sistema ativo (legado) -> tentando parar/desabilitar..."
-        sudo systemctl stop xemonitor-bridge 2>/dev/null || true
-        sudo systemctl disable xemonitor-bridge 2>/dev/null || true
-        sleep 1
-        if systemctl is-active --quiet xemonitor-bridge 2>/dev/null; then
-            echo "[ERRO] Unit de sistema continua ativo segurando a porta $PORT."
-            echo "       Rode: sudo systemctl disable --now xemonitor-bridge"
-            exit 1
-        fi
-    fi
-
-    systemctl --user daemon-reload
-
-    if [ "$AUTO_ENABLE" = "1" ]; then
-        systemctl --user enable xemonitor-bridge >/dev/null 2>&1 || true
-    fi
-
-    echo "[INFO] Subindo bridge via systemd (user)..."
-    systemctl --user restart xemonitor-bridge
-
-    SERVER_MODE="systemd-user"
-fi
-
-# ==========================================
-# 3. Fake-scan (se pedido) — apenas modo user-bridge (child)
-# ==========================================
-if [ "$USER_BRIDGE" = "1" ]; then
-    /usr/local/bin/xemonitor-bridge --http --device "$DETECTED_DEVICE" ${FAKE_SCAN:+--fake-scan $FAKE_SCAN} &
-    BRIDGE_PID=$!
-    echo "[INFO] Bridge user PID=$BRIDGE_PID (modo dev)"
-    SERVER_MODE="subprocess"
-elif [ -n "$FAKE_SCAN" ]; then
-    echo "[AVISO] --fake-scan só funciona com --user-bridge. Ignorando."
-fi
-
-# ==========================================
-# 4. Aguarda Bridge + Probe TCP + HTTP /health
-# ==========================================
 wait_for_bridge() {
-    echo -n "[INFO] Aguardando porta $PORT..."
-    for i in $(seq 1 30); do
-        ss -tln 2>/dev/null | grep -q ":$PORT" && { echo " ok"; return 0; }
-        [ "$i" = "30" ] && { echo " FALHOU"; return 1; }
+    command -v python3 >/dev/null 2>&1 || { echo "[ERRO] python3 é necessário para validar o bridge." >&2; return 1; }
+    local _
+    for _ in $(seq 1 30); do
+        if python3 -c "import socket,urllib.request; s=socket.create_connection(('127.0.0.1',$PORT),1); s.close(); urllib.request.urlopen('http://127.0.0.1:$HTTP_PORT/health',timeout=1).read()" 2>/dev/null; then
+            echo "[OK] Bridge TCP $PORT e HTTP $HTTP_PORT prontos."
+            return 0
+        fi
         sleep 1
     done
+    echo "[ERRO] Bridge não ficou pronto; verifique journalctl --user -u $UNIT_NAME." >&2
+    return 1
 }
-wait_for_bridge || exit 1
 
-# Probe TCP
-if python3 -c "import socket; s=socket.create_connection(('127.0.0.1', $PORT), timeout=2); s.close()" 2>/dev/null; then
-    echo "[OK] Bridge aceita conexões TCP na porta $PORT."
+if [ "$SOURCE_MODE" = "tcp" ] && [ -z "$FAKE_SCAN" ] && [ "$DEVICE_EXPLICIT" = "0" ]; then
+    DETECTED_DEVICE="$(detect_ch340_device || echo /dev/ttyUSB0)"
+fi
+if [ "$SOURCE_MODE" = "serial" ] && [ "$DEVICE_EXPLICIT" = "0" ]; then
+    DETECTED_DEVICE="$(detect_ch340_device || echo "$DETECTED_DEVICE")"
+fi
+[ -z "$FAKE_SCAN" ] && test_dtr_rts "$DETECTED_DEVICE"
+
+if [ "$SOURCE_MODE" = "serial" ]; then
+    stop_conflicting_system_unit
+    systemctl --user disable --now "$UNIT_NAME" 2>/dev/null || true
+elif [ "$SERVER_MODE" = "external" ]; then
+    : # Bridge externo nunca é iniciado, parado ou desabilitado pelo entrypoint.
+elif [ "$SYSTEM_MODE" = "1" ]; then
+    start_system_bridge
 else
-    echo "[AVISO] TCP probe falhou (cliente tentará reconectar)."
+    start_user_bridge
+fi
+save_config
+
+if [ "$SOURCE_MODE" = "tcp" ] && [ "$SERVER_MODE" != "external" ]; then wait_for_bridge; fi
+
+if [ "$BRIDGE_ONLY" = "1" ]; then
+    exec 9>&-
+    exit 0
 fi
 
-# HTTP /health
-if curl -sf http://127.0.0.1:9001/health >/dev/null; then
-    echo "[OK] HTTP/SSE ativo na porta 9001."
+CLIENT_ARGS=()
+if [ "$SOURCE_MODE" = "serial" ]; then
+    CLIENT_ARGS=(--port "$DETECTED_DEVICE")
 else
-    echo "[AVISO] HTTP/SSE não respondeu em 9001."
+    CLIENT_ARGS=(--tcp "$TCP_HOST:$PORT")
+fi
+[ -n "$INJECTOR" ] && CLIENT_ARGS+=(--inject "$INJECTOR")
+
+exec 9>&-
+
+if [ "$RUN_GUI" = "1" ] && [ ! -x "$BIN_DIR/xemonitor-gui" ]; then
+    echo "[AVISO] xemonitor-gui não encontrado em $BIN_DIR; seguindo sem GUI." >&2
+    RUN_GUI=0
 fi
 
-# ==========================================
-# 5. Config GUI (server_mode detectado, auto_start, tray)
-# ==========================================
-mkdir -p "$CFG_DIR"
-cat > "$CONF" <<EOF
-tcp_host=127.0.0.1
-tcp_port=$PORT
-server_mode=$SERVER_MODE
-bridge_path=/usr/local/bin/xemonitor-bridge
-client_path=/usr/local/bin/xemonitor
-log_path=$CFG_DIR/xemonitor.log
-auto_start=true
-tray_enabled=true
-EOF
-
-# ==========================================
-# 6. Cleanup Total (trap EXIT)
-# ==========================================
-cleanup() {
-    echo "[INFO] Limpando..."
-    [ -n "${BRIDGE_PID:-}" ] && kill "$BRIDGE_PID" 2>/dev/null || true
-    pkill -TERM -x xemonitor-gui 2>/dev/null || true
-    pkill -TERM -x xemonitor 2>/dev/null || true
-    sleep 0.5
-    pkill -KILL -x xemonitor-gui 2>/dev/null || true
-    pkill -KILL -x xemonitor 2>/dev/null || true
-}
-trap cleanup EXIT INT TERM
-
-# ==========================================
-# 7. Exec GUI (foreground)
-# ==========================================
-echo "[OK] Abrindo xemonitor-gui (server_mode=$SERVER_MODE). 'Sair' no menu da bandeja encerra."
-exec /usr/local/bin/xemonitor-gui
+if [ "$RUN_GUI" = "1" ]; then
+    exec "$BIN_DIR/xemonitor-gui" --replace --bridge-ready
+elif [ "$RUN_CLIENT" = "1" ]; then
+    exec "$BIN_DIR/xemonitor" "${CLIENT_ARGS[@]}"
+fi

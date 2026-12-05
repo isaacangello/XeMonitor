@@ -22,8 +22,9 @@ usage() {
 Uso: $(basename "$0") <start|stop|status> [args...]
 
 Subcomandos:
-  start  [--system] [--user-bridge] [--fake-scan MS] [--no-enable]
-         Sobe o bridge + GUI (default: unit de usuario, sem sudo).
+  start  [--source tcp|serial] [--system|--user|--external]
+         [--fake-scan MS] [--bridge-only|--no-gui] [--no-enable]
+         Sobe os componentes configurados (default: unit de usuario, sem sudo).
   stop   [--system]
          Encerra GUI + cliente + bridge.
   status
