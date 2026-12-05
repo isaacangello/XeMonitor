@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/xemonitor-core",
+    "crates/xemonitor",
+    "crates/xemonitor-bridge",
+]
+
+# A versão real dos binários vem do arquivo VERSION (raiz do repo), lida no
+# build.rs de cada binário — mesma fonte única do build.zig. O valor abaixo é
+# apenas placeholder do manifest.
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+
+[profile.release]
+opt-level = 2
+debug = false

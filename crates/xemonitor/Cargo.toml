@@ -1,0 +1,13 @@
+[package]
+name = "xemonitor"
+version.workspace = true
+edition.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "xemonitor"
+path = "src/main.rs"
+
+[dependencies]
+xemonitor-core = { path = "../xemonitor-core" }
+libc = "0.2"

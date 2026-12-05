@@ -44,9 +44,16 @@ jobs:
       - name: Build GUI (x86_64-linux-gnu, SDL3 de fonte + dbus do sistema)
         run: zig build gui -Dtarget=x86_64-linux-gnu -Doptimize=ReleaseSafe
 
-      - name: Validate install.sh (check-only)
+      - name: Unit tests
+        run: |
+          zig build test
+          zig build test-bridge
+
+      - name: Validate install.sh and entrypoints
         run: |
           bash install.sh --check-only
+          bash -n run_xemonitor run_xemonitor.sh xemonitor-autostart stop_xemonitor.sh status_xemonitor.sh
+          systemd-analyze verify systemd/xemonitor-bridge.service systemd/xemonitor-gui.service
 
       # O miniroot é gerado localmente (zig build bridge + build_miniroot.sh)
       # e commitado em packaging/windows/miniroots/alpine-bridge-<ver>.<build>.tar.gz.

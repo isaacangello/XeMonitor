@@ -2,11 +2,17 @@
 zig-out/
 dist/
 
+# Rust build output
+target/
+
 # Zig cache
 .zig-cache/
 
 # Object / artefatos de teste
 *.o
+
+# Python (testes de integração)
+__pycache__/
 
 # Config gerada pelos scripts de run (paths por máquina)
 xemonitor-gui.conf
