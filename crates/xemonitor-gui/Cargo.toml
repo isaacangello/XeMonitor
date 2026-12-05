@@ -1,0 +1,14 @@
+[package]
+name = "xemonitor-gui"
+version.workspace = true
+edition.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "xemonitor-gui"
+path = "src/main.rs"
+
+[dependencies]
+xemonitor-core = { path = "../xemonitor-core" }
+gtk4 = "0.9"
+libc = "0.2"

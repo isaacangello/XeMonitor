@@ -4,6 +4,7 @@ members = [
     "crates/xemonitor-core",
     "crates/xemonitor",
     "crates/xemonitor-bridge",
+    "crates/xemonitor-gui",
 ]
 
 # A versão real dos binários vem do arquivo VERSION (raiz do repo), lida no

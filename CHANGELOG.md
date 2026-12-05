@@ -14,6 +14,10 @@
   testes sem hardware.
 - Testes de integração com PTY/systemd e VM Debian com reboot real nos modos
   systemd-user e systemd-system.
+- **GUI em GTK4 (fase 1 do port)** — `crates/xemonitor-gui` (gtk4-rs) substitui
+  o GUI SDL3+dvui (instável; decisão do usuário: Qt ou GTK, escolhido GTK4).
+  Scaffold: janela com status do bridge (TCP+/health) e versão; painéis de
+  config/histórico/bandeja nas fases seguintes.
 
 ### Fixed
 
