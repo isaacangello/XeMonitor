@@ -819,6 +819,25 @@ EOF
         sudo_run install -m 0644 "$TMP/xemonitor-gui.conf" "$CFG_DIR_USER/xemonitor-gui.conf"
         sudo_run chown -R "$REAL_USER" "$CFG_DIR_USER" 2>/dev/null || true
         log "config central em ${CFG_DIR_USER}/."
+
+        # GOLDEN — config validada da instalação; fonte do run_xemonitor.sh
+        # --repair (restauração de 1 clique). Root-owned: imune a drift de
+        # usuário (KNOWN_ISSUES #37). http_port default 9001.
+        cat > "$TMP/xemonitor-golden.conf" <<EOF
+tcp_host=127.0.0.1
+tcp_port=9000
+http_port=9001
+server_mode=${CONF_SERVER_MODE}
+source_mode=tcp
+serial_device=${DETECTED_DEVICE:-/dev/ttyUSB0}
+auto_enable=$([ "$SERVICE" = "1" ] && echo true || echo false)
+auto_start=true
+tray_enabled=true
+fake_scan_ms=
+EOF
+        sudo_run mkdir -p /etc/xemonitor
+        sudo_run install -m 0644 "$TMP/xemonitor-golden.conf" /etc/xemonitor/golden.conf
+        log "golden em /etc/xemonitor/golden.conf (fonte do --repair)."
     fi
 
     # systemd user unit (opcional, nao habilitada por padrao)

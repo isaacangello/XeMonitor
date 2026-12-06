@@ -10,10 +10,100 @@ use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
 
 use gtk4::prelude::*;
-use gtk4::{Application, ApplicationWindow, Box, Button, Label, Orientation, ScrolledWindow, TextView};
+use gtk4::{
+    Application, ApplicationWindow, Box, Button, CheckButton, ComboBoxText, Entry, Label,
+    Orientation, ScrolledWindow, TextView,
+};
 
 const APP_ID: &str = "io.github.isaacangello.XeMonitor";
 const APP_VERSION: &str = env!("XEMONITOR_VERSION");
+
+// ---------------------------------------------------------------- presets
+
+/// Preset de leitor (seção do readers.conf — arquivo dono da GUI).
+#[derive(Clone)]
+struct Preset {
+    id: String,
+    label: String,
+    device: String,
+    baud: String,
+    dtr_rts: bool,
+    enter: bool,
+}
+
+fn readers_conf_path() -> std::path::PathBuf {
+    xemonitor_core::paths::config_dir().join("readers.conf")
+}
+
+/// Lê readers.conf; se não existir, semeia com o preset golden a partir da
+/// conf atual (device + baud padrão do projeto).
+fn load_presets(conf: &Conf) -> Vec<Preset> {
+    let path = readers_conf_path();
+    if !path.exists() {
+        let golden = Preset {
+            id: "golden-honeywell-1900".into(),
+            label: "Honeywell 1900 (Granit)".into(),
+            device: conf.serial_device.clone(),
+            baud: conf.baud.clone(),
+            dtr_rts: true,
+            enter: true,
+        };
+        let _ = save_presets(&[golden.clone()]);
+        return vec![golden];
+    }
+    let Ok(raw) = std::fs::read_to_string(&path) else { return Vec::new() };
+    let mut out: Vec<Preset> = Vec::new();
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            out.push(Preset {
+                id: line[1..line.len() - 1].to_string(),
+                label: String::new(),
+                device: String::new(),
+                baud: "115200".into(),
+                dtr_rts: false,
+                enter: true,
+            });
+            continue;
+        }
+        let Some(cur) = out.last_mut() else { continue };
+        if let Some((k, v)) = line.split_once('=') {
+            let v = v.trim();
+            match k.trim() {
+                "label" => cur.label = v.to_string(),
+                "device" => cur.device = v.to_string(),
+                "baud" => cur.baud = v.to_string(),
+                "dtr_rts" => cur.dtr_rts = v == "true" || v == "1",
+                "enter" => cur.enter = v == "true" || v == "1",
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn save_presets(presets: &[Preset]) -> std::io::Result<()> {
+    let mut s = String::from("# readers.conf — presets de leitores (dono: GUI).\n");
+    s.push_str("# Edição direta permitida; [id] = seção, label = nome exibido.\n");
+    for p in presets {
+        s.push_str(&format!(
+            "\n[{p}]\nlabel = {l}\ndevice = {d}\nbaud = {b}\ndata_bits = 8\nparity = none\nstop_bits = 1\nflow = none\ndtr_rts = {dr}\nenter = {en}\n",
+            p = p.id,
+            l = p.label,
+            d = p.device,
+            b = p.baud,
+            dr = if p.dtr_rts { "true" } else { "false" },
+            en = if p.enter { "true" } else { "false" },
+        ));
+    }
+    std::fs::write(readers_conf_path(), s)
+}
+
+/// Caminho do entrypoint instalado (fallback: junto ao cwd).
+fn entrypoint_path() -> std::path::PathBuf {
+    let p = std::path::PathBuf::from("/usr/local/bin/run_xemonitor.sh");
+    if p.exists() { p } else { std::path::PathBuf::from("./run_xemonitor.sh") }
+}
 
 struct Conf {
     tcp_host: String,
@@ -21,6 +111,9 @@ struct Conf {
     http_port: u16,
     client_path: String,
     auto_start: bool,
+    serial_device: String,
+    baud: String,
+    reader: String,
 }
 
 fn read_conf() -> Conf {
@@ -32,6 +125,9 @@ fn read_conf() -> Conf {
         http_port: 9001,
         client_path: "/usr/local/bin/xemonitor".into(),
         auto_start: true,
+        serial_device: "/dev/ttyUSB0".into(),
+        baud: "115200".into(),
+        reader: String::new(),
     };
     for line in raw.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
@@ -42,6 +138,9 @@ fn read_conf() -> Conf {
             "http_port" => c.http_port = v.parse().unwrap_or(9001),
             "client_path" => c.client_path = v,
             "auto_start" => c.auto_start = v == "true" || v == "1",
+            "serial_device" => c.serial_device = v,
+            "baud" => c.baud = v,
+            "reader" => c.reader = v,
             _ => {} // chaves desconhecidas são ignoradas (nunca descartadas: GUI não reescreve)
         }
     }
@@ -126,6 +225,7 @@ enum Msg {
     Status(String),
     ClientRunning,
     ClientGone,
+    RepairDone(String),
 }
 
 fn main() {
@@ -179,8 +279,14 @@ fn build_ui(app: &Application) {
     let btn_row = Box::new(Orientation::Horizontal, 8);
     let btn_client = Button::with_label("Iniciar cliente");
     let btn_backup = Button::with_label("Abrir backup");
+    let btn_repair = Button::with_label("Reparar (LKG)");
+    let btn_factory = Button::with_label("Restaurar fábrica");
+    let btn_readers = Button::with_label("Leitores...");
     btn_row.append(&btn_client);
     btn_row.append(&btn_backup);
+    btn_row.append(&btn_repair);
+    btn_row.append(&btn_factory);
+    btn_row.append(&btn_readers);
 
     let vbox = Box::new(Orientation::Vertical, 8);
     vbox.set_margin_top(12);
@@ -313,6 +419,7 @@ fn build_ui(app: &Application) {
                 Ok(Msg::ClientGone) => {
                     client_c.set_text("Cliente: parado (reiniciando com backoff...)")
                 }
+                Ok(Msg::RepairDone(s)) => status_c.set_text(&s),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break,
             }
@@ -340,4 +447,259 @@ fn build_ui(app: &Application) {
                 .spawn();
         });
     }
+    // Reparar (LKG) / Restaurar fábrica: roda o entrypoint --repair async.
+    {
+        let tx_r = tx.clone();
+        btn_repair.connect_clicked(move |_| run_repair(false, tx_r.clone()));
+        let tx_f = tx.clone();
+        btn_factory.connect_clicked(move |_| run_repair(true, tx_f.clone()));
+    }
+    {
+        let conf_c = Arc::clone(&conf);
+        let tx_w = tx.clone();
+        let app_c = app.clone();
+        btn_readers.connect_clicked(move |_| {
+            open_readers_window(&app_c, &conf_c, tx_w.clone());
+        });
+    }
+}
+
+/// Reparo de 1 clique: `run_xemonitor.sh --repair [--factory]` em thread;
+/// o resultado chega via Msg::RepairDone (a GUI NÃO é tocada pelo repair).
+fn run_repair(factory: bool, tx: std::sync::mpsc::Sender<Msg>) {
+    let mut cmd = std::process::Command::new("bash");
+    cmd.arg(entrypoint_path()).arg("--repair");
+    if factory {
+        cmd.arg("--factory");
+    }
+    let _ = tx.send(Msg::Status(if factory {
+        "Reparo: restaurando FÁBRICA (golden)...".to_string()
+    } else {
+        "Reparo: restaurando LKG...".to_string()
+    }));
+    std::thread::spawn(move || {
+        let ok = cmd
+            .stdout(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let _ = tx.send(Msg::RepairDone(if ok {
+            "[OK] Reparo completo (bridge validado, cliente religando)".into()
+        } else {
+            "[ERRO] Reparo falhou (ver ~/.config/xemonitor/console.log)".into()
+        }));
+    });
+}
+
+/// Aplica mudanças via entrypoint (--set ... --bridge-only) em thread;
+/// o bridge é reconciliado/reiniciado e o health valida. Resultado via
+/// Msg::RepairDone. Nunca escreve a conf direto (dono: entrypoint).
+fn run_apply(args: &[&str], tx: std::sync::mpsc::Sender<Msg>) {
+    let mut cmd = std::process::Command::new("bash");
+    cmd.arg(entrypoint_path()).arg("--set");
+    for a in args {
+        cmd.arg(a);
+    }
+    cmd.arg("--bridge-only");
+    let _ = tx.send(Msg::Status(format!("Aplicando: --set {} ...", args.join(" "))));
+    std::thread::spawn(move || {
+        let ok = cmd
+            .stdout(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let _ = tx.send(Msg::RepairDone(if ok {
+            "[OK] Configuração aplicada e validada".into()
+        } else {
+            "[ERRO] Falha ao aplicar (conf mantida; ver console.log)".into()
+        }));
+    });
+}
+
+/// Janela filha "Leitores": presets (readers.conf, dono: GUI) + portas.
+fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Sender<Msg>) {
+    let win = ApplicationWindow::builder()
+        .application(app)
+        .title("XeMonitor — Leitores e Conexão")
+        .default_width(520)
+        .default_height(420)
+        .build();
+
+    let presets = Arc::new(load_presets(conf));
+
+    let combo = ComboBoxText::new();
+    for p in presets.iter() {
+        combo.append(Some(&p.id), &format!("{} ({})", p.label, p.id));
+    }
+    // seleciona o ativo (conf.reader) ou o primeiro
+    let active_idx = presets
+        .iter()
+        .position(|p| p.id == conf.reader)
+        .unwrap_or(0);
+    combo.set_active(Some(active_idx as u32));
+
+    let lbl = Entry::new();
+    let dev = Entry::new();
+    let baud = Entry::new();
+    let dtr = CheckButton::with_label("DTR/RTS obrigatórios (Honeywell serial)");
+    let ent = CheckButton::with_label("Enviar Enter após o código");
+    let tcp = Entry::new();
+    let http = Entry::new();
+
+    let grid = gtk4::Grid::new();
+    grid.set_row_spacing(6);
+    grid.set_column_spacing(10);
+    fn add_row<W: IsA<gtk4::Widget>>(g: &gtk4::Grid, r: i32, name: &str, w: &W) {
+        g.attach(&Label::new(Some(name)), 0, r, 1, 1);
+        g.attach(w, 1, r, 1, 1);
+    }
+    add_row(&grid, 0, "Preset:", &combo);
+    add_row(&grid, 1, "Nome:", &lbl);
+    add_row(&grid, 2, "Device:", &dev);
+    add_row(&grid, 3, "Baud:", &baud);
+    grid.attach(&dtr, 1, 4, 1, 1);
+    grid.attach(&ent, 1, 5, 1, 1);
+    add_row(&grid, 6, "TCP do bridge:", &tcp);
+    add_row(&grid, 7, "HTTP/SSE (histórico):", &http);
+
+    let presets_c = Arc::clone(&presets);
+    let lbl_c = lbl.clone();
+    let dev_c = dev.clone();
+    let baud_c = baud.clone();
+    let dtr_c = dtr.clone();
+    let ent_c = ent.clone();
+    combo.connect_changed(move |c| {
+        if let Some(id) = c.active_id() {
+            if let Some(p) = presets_c.iter().find(|p| p.id == id) {
+                lbl_c.set_text(&p.label);
+                dev_c.set_text(&p.device);
+                baud_c.set_text(&p.baud);
+                dtr_c.set_active(p.dtr_rts);
+                ent_c.set_active(p.enter);
+            }
+        }
+    });
+    if let Some(p) = presets.get(active_idx) {
+        lbl.set_text(&p.label);
+        dev.set_text(&p.device);
+        baud.set_text(&p.baud);
+        dtr.set_active(p.dtr_rts);
+        ent.set_active(p.enter);
+    }
+    tcp.set_text(&conf.tcp_port.to_string());
+    http.set_text(&conf.http_port.to_string());
+
+    let row = Box::new(Orientation::Horizontal, 8);
+    let b_new = Button::with_label("Inserir preset");
+    let b_save = Button::with_label("Salvar");
+    let b_apply = Button::with_label("Aplicar nova configuração");
+    let b_ports = Button::with_label("Aplicar portas");
+    let b_golden = Button::with_label("Restaurar padrões");
+    row.append(&b_new);
+    row.append(&b_save);
+    row.append(&b_apply);
+    row.append(&b_ports);
+    row.append(&b_golden);
+
+    let vbox = Box::new(Orientation::Vertical, 10);
+    vbox.set_margin_top(12);
+    vbox.set_margin_bottom(12);
+    vbox.set_margin_start(12);
+    vbox.set_margin_end(12);
+    vbox.append(&grid);
+    vbox.append(&row);
+
+    let note = Label::new(Some(&format!(
+        "Arquivo: {} (editável direto; dono: GUI)",
+        readers_conf_path().display()
+    )));
+    vbox.append(&note);
+    win.set_child(Some(&vbox));
+
+    // ---- handlers
+    let presets_s = Arc::clone(&presets);
+    let combo_s = combo.clone();
+    let (lbl_s, dev_s, baud_s, dtr_s, ent_s) = (lbl.clone(), dev.clone(), baud.clone(), dtr.clone(), ent.clone());
+    b_new.connect_clicked(move |_| {
+        let mut list = load_presets_from(&presets_s);
+        let n = list.len() + 1;
+        list.push(Preset {
+            id: format!("leitor-{n}"),
+            label: format!("Leitor {n}"),
+            device: String::new(),
+            baud: "115200".into(),
+            dtr_rts: false,
+            enter: true,
+        });
+        if save_presets(&list).is_ok() {
+            combo_s.append(Some(&format!("leitor-{n}")), &format!("Leitor {n} (leitor-{n})"));
+            combo_s.set_active(Some((list.len() - 1) as u32));
+            let _ = (&lbl_s, &dev_s, &baud_s, &dtr_s, &ent_s);
+        }
+    });
+
+    // Salvar: atualiza a seção selecionada com os campos e grava o arquivo.
+    let presets_sv = Arc::clone(&presets);
+    let combo_sv = combo.clone();
+    let (lbl_v, dev_v, baud_v, dtr_v, ent_v) = (lbl.clone(), dev.clone(), baud.clone(), dtr.clone(), ent.clone());
+    b_save.connect_clicked(move |_| {
+        let Some(id) = combo_sv.active_id().map(|s| s.to_string()) else { return };
+        let mut list = load_presets_from(&presets_sv);
+        if let Some(p) = list.iter_mut().find(|p| p.id == id) {
+            p.label = lbl_v.text().to_string();
+            p.device = dev_v.text().to_string();
+            p.baud = baud_v.text().to_string();
+            p.dtr_rts = dtr_v.is_active();
+            p.enter = ent_v.is_active();
+        }
+        let _ = save_presets(&list);
+    });
+
+    // Aplicar: salva e pede ao entrypoint (--set serial_device/baud/reader).
+    let tx_a = tx.clone();
+    let presets_a = Arc::clone(&presets);
+    let combo_a = combo.clone();
+    let (dev_a, baud_a) = (dev.clone(), baud.clone());
+    b_apply.connect_clicked(move |_| {
+        let Some(id) = combo_a.active_id().map(|s| s.to_string()) else { return };
+        let device = dev_a.text().to_string();
+        let baud = baud_a.text().to_string();
+        let mut list = load_presets_from(&presets_a);
+        if let Some(p) = list.iter_mut().find(|p| p.id == id) {
+            p.device = device.clone();
+            p.baud = baud.clone();
+        }
+        let _ = save_presets(&list);
+        run_apply(
+            &[
+                &format!("serial_device={device}"),
+                &format!("baud={baud}"),
+                &format!("reader={id}"),
+            ],
+            tx_a.clone(),
+        );
+    });
+
+    // Aplicar portas: --set tcp_port/http_port (--bridge-only valida).
+    let tx_p = tx.clone();
+    let (tcp_p, http_p) = (tcp.clone(), http.clone());
+    b_ports.connect_clicked(move |_| {
+        run_apply(
+            &[
+                &format!("tcp_port={}", tcp_p.text()),
+                &format!("http_port={}", http_p.text()),
+            ],
+            tx_p.clone(),
+        );
+    });
+
+    // Restaurar padrões: golden de fábrica (o mesmo botão da janela principal).
+    let tx_g = tx.clone();
+    b_golden.connect_clicked(move |_| run_repair(true, tx_g.clone()));
+
+    win.present();
+}
+
+fn load_presets_from(presets: &[Preset]) -> Vec<Preset> {
+    presets.to_vec()
 }

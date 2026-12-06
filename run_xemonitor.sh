@@ -37,9 +37,14 @@ RUN_GUI=1
 RUN_CLIENT=1
 BRIDGE_ONLY=0
 INJECTOR=""
+REPAIR=0
+FACTORY=0
+BAUD=115200
+ACTIVE_READER=""
+SET_KEYS=()
 
-mkdir -p "$CFG_DIR"
-if [ -f "$CONF" ]; then
+load_conf() {
+    [ -f "$CONF" ] || return 0
     while IFS='=' read -r key value; do
         value="${value%$'\r'}"
         case "$key" in
@@ -48,11 +53,17 @@ if [ -f "$CONF" ]; then
             serial_device) DETECTED_DEVICE="$value"; DEVICE_EXPLICIT=1 ;;
             server_mode) SERVER_MODE="$value" ;;
             tcp_port) PORT="$value" ;;
+            http_port) HTTP_PORT="$value" ;;
+            baud) BAUD="$value" ;;
+            reader) ACTIVE_READER="$value" ;;
             auto_enable) [ "$value" = "false" ] && AUTO_ENABLE=0 ;;
             fake_scan_ms) FAKE_SCAN="$value" ;;
         esac
     done < "$CONF"
-fi
+}
+
+mkdir -p "$CFG_DIR"
+load_conf
 [ "$SERVER_MODE" = "systemd-system" ] && SYSTEM_MODE=1
 
 usage() {
@@ -80,6 +91,25 @@ XEMONITOR_HTTP_PORT.
 EOF
 }
 
+# Pré-scan: extrai `--set k=v [k=v...]` (pares consecutivos) do argv — o
+# parser normal não pode vê-los (o shift do loop engoliria o --flag seguinte).
+SET_KEYS=()
+PRE=()
+while [ $# -gt 0 ]; do
+    if [ "$1" = "--set" ]; then
+        shift
+        while [ $# -gt 0 ]; do
+            case "$1" in -*) break ;; esac
+            SET_KEYS+=("$1")
+            shift
+        done
+    else
+        PRE+=("$1")
+        shift
+    fi
+done
+set -- "${PRE[@]}"
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --source)
@@ -103,6 +133,8 @@ while [ $# -gt 0 ]; do
             [ $# -ge 2 ] || { echo "[ERRO] --inject exige um nome" >&2; exit 2; }
             INJECTOR="$2"; shift ;;
         --replace) SYSTEM_RECONFIGURE=1 ;;
+        --repair) REPAIR=1 ;;
+        --factory) FACTORY=1 ;;
         --user-bridge)
             echo "[ERRO] --user-bridge foi removido: use o modo systemd com --fake-scan para testes." >&2
             exit 2 ;;
@@ -128,7 +160,10 @@ save_config() {
     cat > "$CONF" <<EOF
 tcp_host=$TCP_HOST
 tcp_port=$PORT
+http_port=$HTTP_PORT
 server_mode=$SERVER_MODE
+baud=$BAUD
+reader=$ACTIVE_READER
 source_mode=$SOURCE_MODE
 serial_device=$DETECTED_DEVICE
 bridge_path=$BIN_DIR/xemonitor-bridge
@@ -238,7 +273,7 @@ start_user_bridge() {
         group="$(serial_group)"
         if id -nG | tr ' ' '\n' | grep -qx "$group"; then group=""; fi
     fi
-    local -a args=("$BIN_DIR/xemonitor-bridge" --http --http-port "$HTTP_PORT" --tcp-port "$PORT" --device "$DETECTED_DEVICE")
+    local -a args=("$BIN_DIR/xemonitor-bridge" --http --http-port "$HTTP_PORT" --tcp-port "$PORT" --device "$DETECTED_DEVICE" --baud "$BAUD")
     [ -n "$FAKE_SCAN" ] && args+=(--fake-scan "$FAKE_SCAN")
     exec_line="$(bridge_exec_line "$group" "${args[@]}")"
     cat > "$USER_UNIT_DIR/$UNIT_NAME.service" <<UNIT
@@ -278,7 +313,7 @@ start_system_bridge() {
     systemctl --user disable --now "$UNIT_NAME" 2>/dev/null || true
     sudo mkdir -p /etc/xemonitor
     printf 'DEVICE=%s\n' "$DETECTED_DEVICE" | sudo tee /etc/xemonitor/device >/dev/null
-    local -a args=("$BIN_DIR/xemonitor-bridge" --http --http-port "$HTTP_PORT" --tcp-port "$PORT" --device "$DETECTED_DEVICE")
+    local -a args=("$BIN_DIR/xemonitor-bridge" --http --http-port "$HTTP_PORT" --tcp-port "$PORT" --device "$DETECTED_DEVICE" --baud "$BAUD")
     [ -n "$FAKE_SCAN" ] && args+=(--fake-scan "$FAKE_SCAN")
     local cmd
     cmd="$(bridge_exec_line "" "${args[@]}")"
@@ -319,6 +354,74 @@ wait_for_bridge() {
     echo "[ERRO] Bridge não ficou pronto; verifique journalctl --user -u $UNIT_NAME." >&2
     return 1
 }
+# ---- --set: valida e grava chaves da conf (dono: entrypoint; anti-drift #37).
+# Não aplica por si: o chamador segue com um start normal (--bridge-only) que
+# reconcilia a unit e reinicia o bridge.
+if [ "${#SET_KEYS[@]}" -gt 0 ]; then
+    for pair in "${SET_KEYS[@]}"; do
+        key="${pair%%=*}"; val="${pair#*=}"
+        case "$key" in
+            tcp_port|http_port)
+                echo "$val" | grep -qE '^[0-9]+$' && [ "$val" -ge 1 ] && [ "$val" -le 65535 ] \
+                    || { echo "[ERRO] $key inválida: '$val'" >&2; exit 2; }
+                if [ "$key" = "tcp_port" ]; then sed -i "s|^tcp_port=.*|tcp_port=$val|" "$CONF"; PORT="$val"
+                else sed -i "s|^http_port=.*|http_port=$val|" "$CONF"; HTTP_PORT="$val"; fi ;;
+            serial_device)
+                case "$val" in /dev/*) ;; *) echo "[ERRO] device deve ser caminho /dev/*: '$val'" >&2; exit 2 ;; esac
+                sed -i "s|^serial_device=.*|serial_device=$val|" "$CONF"; DETECTED_DEVICE="$val"; DEVICE_EXPLICIT=1 ;;
+            baud)
+                echo "$val" | grep -qE '^[0-9]+$' && [ "$val" -ge 50 ] && [ "$val" -le 4000000 ] \
+                    || { echo "[ERRO] baud inválido: '$val'" >&2; exit 2; }
+                sed -i "s|^baud=.*|baud=$val|" "$CONF"; BAUD="$val" ;;
+            reader)
+                sed -i "s|^reader=.*|reader=$val|" "$CONF"; ACTIVE_READER="$val" ;;
+            *) echo "[ERRO] --set: chave não suportada: '$key'" >&2; exit 2 ;;
+        esac
+    done
+    echo "[OK] conf atualizada: ${SET_KEYS[*]}"
+fi
+
+# ---- --repair: restaura (LKG por padrão; --factory força o golden de
+# instalação), sobe e valida; LKG promovido só no sucesso. Não toca na GUI
+# chamadora (o monitor dela re-spawna o cliente sozinho).
+if [ "$REPAIR" = "1" ]; then
+    echo "[repair] parando cliente + bridge..."
+    pkill -x xemonitor 2>/dev/null || true
+    systemctl --user stop "$UNIT_NAME" 2>/dev/null || true
+    GOLDEN="${XEMONITOR_GOLDEN_CONF:-/etc/xemonitor/golden.conf}"
+    LKG="${XEMONITOR_LKG_CONF:-$CFG_DIR/last-good.conf}"
+    if [ "$FACTORY" = "1" ] || [ ! -r "$LKG" ]; then
+        if [ -r "$GOLDEN" ]; then
+            cp "$GOLDEN" "$CONF"
+            echo "[repair] conf restaurada de $GOLDEN (fábrica)"
+        else
+            echo "[repair] golden ausente ($GOLDEN); aplicando defaults seguros na conf atual"
+            sed -i 's/^tcp_port=.*/tcp_port=9000/; s/^http_port=.*/http_port=9001/; s/^server_mode=.*/server_mode=systemd-user/; s/^source_mode=.*/source_mode=tcp/; s/^auto_enable=.*/auto_enable=true/' "$CONF"
+        fi
+    else
+        cp "$LKG" "$CONF"
+        echo "[repair] conf restaurada do LKG ($LKG)"
+    fi
+    SOURCE_MODE="tcp"; SYSTEM_MODE=0; SERVER_MODE="systemd-user"
+    DEVICE_EXPLICIT=0; AUTO_ENABLE=1; FAKE_SCAN=""
+    load_conf
+    [ "$SERVER_MODE" = "systemd-system" ] && SYSTEM_MODE=1
+    if [ ! -e "$DETECTED_DEVICE" ]; then
+        DETECTED_DEVICE="$(detect_ch340_device || echo /dev/ttyUSB0)"
+        sed -i "s|^serial_device=.*|serial_device=$DETECTED_DEVICE|" "$CONF"
+        echo "[repair] device do golden ausente; re-detectado: $DETECTED_DEVICE"
+    fi
+    [ -n "$FAKE_SCAN" ] || test_dtr_rts "$DETECTED_DEVICE"
+    if [ "$SYSTEM_MODE" = "1" ]; then start_system_bridge; else start_user_bridge; fi
+    save_config
+    if wait_for_bridge; then
+        cp -f "$CONF" "${XEMONITOR_LKG_CONF:-$CFG_DIR/last-good.conf}"
+        echo "[OK] reparo completo (LKG promovido)"
+        exit 0
+    fi
+    echo "[ERRO] reparo falhou na validação; LKG NÃO alterado" >&2
+    exit 1
+fi
 
 if [ "$SOURCE_MODE" = "tcp" ] && [ -z "$FAKE_SCAN" ] && [ "$DEVICE_EXPLICIT" = "0" ]; then
     DETECTED_DEVICE="$(detect_ch340_device || echo /dev/ttyUSB0)"
@@ -340,7 +443,12 @@ else
 fi
 save_config
 
-if [ "$SOURCE_MODE" = "tcp" ] && [ "$SERVER_MODE" != "external" ]; then wait_for_bridge; fi
+if [ "$SOURCE_MODE" = "tcp" ] && [ "$SERVER_MODE" != "external" ]; then
+    wait_for_bridge
+    # Start validado → promove a conf atual a "last known good" (alvo do
+    # --repair). Só chega aqui se o health TCP+HTTP passou.
+    cp -f "$CONF" "${XEMONITOR_LKG_CONF:-$CFG_DIR/last-good.conf}" 2>/dev/null || true
+fi
 
 if [ "$BRIDGE_ONLY" = "1" ]; then
     exec 9>&-
