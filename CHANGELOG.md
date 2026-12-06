@@ -18,6 +18,18 @@
   o GUI SDL3+dvui (instável; decisão do usuário: Qt ou GTK, escolhido GTK4).
   Scaffold: janela com status do bridge (TCP+/health) e versão; painéis de
   config/histórico/bandeja nas fases seguintes.
+- **Bridge `--stdio` (caminho sem TCP)** — sem listeners: frames cru no
+  stdout (flush por linha), logs no stderr; sai limpo no EPIPE. Consumidor
+  natural `xemonitor --stdin` (ex. deploy Windows/WSL:
+  `wsl.exe -d Alpine -- bridge --stdio | xemonitor --stdin`). Base para o
+  stdio virar método padrão no deploy Windows (decisão 2026-12-05), com o
+  TCP permanecendo opção do instalador. Teste: `tests/test_stdio.sh`.
+
+### Fixed
+
+- `status_xemonitor.sh` detecta divergência de porta entre a conf e o bridge
+  em execução (classe KNOWN_ISSUES #37 — a causa da "instabilidade de TCP"
+  era drift de configuração, não rede).
 
 ### Fixed
 

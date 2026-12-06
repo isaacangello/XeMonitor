@@ -282,6 +282,95 @@ fn run_tcp_mode(port: u16, fake_scan_ms: Option<u64>, verbose: Arc<AtomicBool>, 
     tcp_accept_loop(listener, state);
 }
 
+// ---------------------------------------------------------------- stdio
+
+/// Fonte do modo stdio (serial ou fake-scan): em vez de publicar em
+/// SharedState/TCP, envia cada frame pelo canal para o escritor de stdout.
+fn stdio_source_task(fake_scan_ms: Option<u64>, device: String, baud: u32, tx: std::sync::mpsc::Sender<Vec<u8>>) {
+    match fake_scan_ms {
+        Some(ms) => {
+            logf!("[bridge] stdio fake-scan mode enabled (interval {} ms)\n", ms);
+            let mut n: u64 = 0;
+            loop {
+                n = n.wrapping_add(1);
+                let code = format!("TEST{}\r\n", n);
+                logf!("[bridge] fake-scan: {}", code);
+                if tx.send(code.into_bytes()).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+        }
+        None => {
+            let mut asm = LineAssembler::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                logf!("[bridge] opening {}...\n", device);
+                let port = match serial::open_serial(&device, baud, false) {
+                    Ok(p) => {
+                        logf!("[bridge] configuring serial {} 8N1...\n", baud);
+                        p
+                    }
+                    Err(_) => {
+                        logf!("[bridge] serial unavailable, retrying in 2s...\n");
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    }
+                };
+                loop {
+                    let n = unsafe {
+                        libc::read(port.as_raw_fd(), chunk.as_mut_ptr() as *mut libc::c_void, chunk.len())
+                    };
+                    if n < 0 {
+                        logf!("[bridge] serial read error\n");
+                        break;
+                    }
+                    if n == 0 {
+                        // VTIME expirou sem dados (paridade com o leitor TCP).
+                        continue;
+                    }
+                    let mut lines: Vec<Vec<u8>> = Vec::new();
+                    asm.feed(&chunk[..n as usize], &mut lines);
+                    let mut closed = false;
+                    for line in lines.drain(..) {
+                        if tx.send(line).is_err() {
+                            closed = true;
+                            break;
+                        }
+                    }
+                    if closed {
+                        return;
+                    }
+                }
+                drop(port);
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+}
+
+/// Modo stdio: SEM listeners de rede. Cada frame lido é escrito cru no
+/// stdout com flush por linha (dados no stdout, logs no stderr). Consumidor
+/// natural: `xemonitor --stdin` via pipe — ex. no deploy Windows/WSL:
+///   wsl.exe -d Alpine -- /usr/local/bin/xemonitor-bridge --stdio | xemonitor --stdin
+/// stdout fechado (EPIPE) = consumidor morreu: sai limpo para o pai religar.
+fn run_stdio_mode(fake_scan_ms: Option<u64>, device: String, baud: u32) -> std::io::Result<()> {
+    use std::io::Write;
+    logf!("[bridge] stdio mode: frames -> stdout (logs -> stderr), device {}\n", device);
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    {
+        let (device, tx) = (device, tx);
+        std::thread::spawn(move || stdio_source_task(fake_scan_ms, device, baud, tx));
+    }
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    for line in rx {
+        out.write_all(&line)?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- HTTP/SSE
 
 fn send_http_ok(stream: &mut TcpStream, content_type: &str, body: &[u8]) {
@@ -468,6 +557,7 @@ Usage:
   bridge --tcp-port <n>        raw TCP server on a custom port
   bridge --device <path>       serial device (default: autodetect)
   bridge --baud <rate>         serial baud rate (default: 115200)
+  bridge --stdio               no network: frames to stdout (pipe into `xemonitor --stdin`)
   bridge --http                also start HTTP/SSE server (GUI history)
   bridge --http-port <n>       HTTP/SSE port (default: 9001 = TCP+1)
   bridge -s <url>              HTTP server only (e.g. http://0.0.0.0:9001)
@@ -510,6 +600,7 @@ fn main() {
     let mut serve_mode = false;
     let mut serve_addr = String::from("http://0.0.0.0:9001");
     let mut http_enabled = false;
+    let mut stdio_mode = false;
     let mut http_port: u16 = HTTP_PORT_DEFAULT;
     let mut fake_scan_ms: Option<u64> = None;
     let mut print_device_only = false;
@@ -585,6 +676,9 @@ fn main() {
             "--http" => {
                 http_enabled = true;
             }
+            "--stdio" => {
+                stdio_mode = true;
+            }
             "--http-port" => {
                 i += 1;
                 match args.get(i).and_then(|v| v.parse().ok()) {
@@ -641,6 +735,13 @@ fn main() {
         return;
     }
 
+    // --stdio é exclusivo dos modos de rede (sem listeners junto).
+    if stdio_mode && (http_enabled || serve_mode) {
+        eprintln!("[bridge] --stdio cannot be combined with --http or -s");
+        usage();
+        std::process::exit(1);
+    }
+
     // Sem --device e sem fake-scan: autodetecta (paridade com o Zig, que não
     // loga nada sobre device em modo fake-scan).
     if fake_scan_ms.is_none() {
@@ -671,6 +772,18 @@ fn main() {
         if run_http_mode(host, port, fake_scan_ms, verbose, serial_device, serial_baud).is_err() {
             eprintln!("[bridge] could not start HTTP server on '{}'", host);
             std::process::exit(1);
+        }
+    } else if stdio_mode {
+        match run_stdio_mode(fake_scan_ms, serial_device, serial_baud) {
+            Ok(()) => {
+                // stdout fechou (consumidor encerrou o pipe): saída limpa;
+                // quem gerencia o ciclo (cliente/GUI/wsl interop) decide religar.
+                logf!("[bridge] stdio stream closed, exiting\n");
+            }
+            Err(err) => {
+                logf!("[bridge] stdio error: {}\n", err);
+                std::process::exit(1);
+            }
         }
     } else if http_enabled {
         // Híbrido: UM único leitor serial compartilhado entre TCP e HTTP

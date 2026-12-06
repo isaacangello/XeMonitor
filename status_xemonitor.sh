@@ -34,6 +34,14 @@ if [ "$SOURCE" = "tcp" ] && [ "$MODE" != "external" ]; then
         if [ "$AUTO_ENABLE" = "1" ]; then systemctl --user is-enabled --quiet "$UNIT_NAME" || FAILED=1; fi
     fi
     python3 -c "import socket,urllib.request; s=socket.create_connection(('127.0.0.1',$PORT),1); s.close(); urllib.request.urlopen('http://127.0.0.1:$HTTP_PORT/health',timeout=1).read()" 2>/dev/null || FAILED=1
+    # Divergência conf x bridge (KNOWN_ISSUES #37): a conf mudou de porta
+    # depois do bridge subir (ex.: edição no GUI) -> cliente conecta no vazio.
+    BRIDGE_PORTS="$(ss -tlnp 2>/dev/null | grep 'xemonitor-bridg' | grep -oE ':[0-9]+ ' | tr -d ': ' | sort -un | tr '\n' ' ')"
+    if [ -n "${BRIDGE_PORTS// /}" ] && ! printf '%s\n' $BRIDGE_PORTS | grep -qx "$PORT"; then
+        echo "[ERRO] Divergência de porta: bridge escuta em [$BRIDGE_PORTS], conf pede $PORT."
+        echo "       Rode run_xemonitor.sh (ou reinicie a stack) para reconciliar."
+        FAILED=1
+    fi
 fi
 
 for process in xemonitor-gui xemonitor; do

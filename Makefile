@@ -29,6 +29,7 @@ test-rust: rust
 	cargo test
 	XEMONITOR_TEST_BIN_DIR="$(CURDIR)/target/release" bash tests/test_entrypoint.sh
 	XEMONITOR_TEST_BIN_DIR="$(CURDIR)/target/release" python3 tests/test_serial_direct.py
+	XEMONITOR_TEST_BIN_DIR="$(CURDIR)/target/release" bash tests/test_stdio.sh
 
 test-integration: xemonitor bridge
 	bash tests/test_entrypoint.sh

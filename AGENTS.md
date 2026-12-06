@@ -7,6 +7,9 @@
 
 - Scanner: Honeywell 1900 · adaptador CH340 USB-Serial · porta atual `COM4` (pode mudar)
 - Serial: `115200 8N1`, sem handshake
+- Bridge Rust tem modo **`--stdio`** (sem rede): frames no stdout, logs no
+  stderr, saída limpa no EPIPE — pipe com `xemonitor --stdin`; base do
+  método "acesso direto ao miniroot" (padrão futuro no deploy Windows/WSL)
 - **DTR/RTS obrigatórios**: o Honeywell 1900 em modo serial só transmite com
   **DTR+RTS ativos**. O bridge aciona ambos com `ioctl(TIOCMBIS)`
   (`TIOCM_DTR | TIOCM_RTS`) após o `tcsetattr` em `src/bridge.zig`

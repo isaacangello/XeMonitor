@@ -471,3 +471,31 @@ necessária. Se um sintoma reaparecer, consulte primeiro esta lista.
   conexão SSE ESTAB e thread em `poll` aponta para estado preso, não feature
   ausente.
 - **Refs**: diagnóstico 2026-09-10 (`/tmp/gui_strace3.log`, session CachyOS).
+
+## 37. Config — drift de porta/conf entre unit, conf e cliente ("TCP instável")
+- **Sintoma**: cliente/GUI mostram "conectando" e nunca conectam; journal do
+  bridge mostra `client connected` (ou nada) e a porta escutada não é a que o
+  cliente usa. Parece "TCP instável", mas a rede está sadia.
+- **Causa raiz (classe, não bug único)** — a configuração diverge entre os 3
+  pontos (unit systemd, `xemonitor-gui.conf`, args do cliente):
+  1. porta alterada **depois** do bridge subir (ex.: edição no GUI) não é
+     aplicada em tempo real — o cliente antigo continua na porta velha ou o
+     bridge na velha, dependendo de quem iniciou por último;
+  2. GUI legado reescreve a conf **sem as chaves novas** (`source_mode`,
+     `serial_device`, `auto_enable`, `fake_scan_ms`) — cada save desfaz o
+     modo persistido;
+  3. o scanner injeta dígitos na janela **focada**: com o campo de porta em
+     foco, um código de barras edita a conf (visto: `tcp_port=1607`).
+- **Fix (parcial no repo, resto no GUI GTK4)**: o entrypoint reescreve a unit
+  e reinicia o bridge a cada start (reconcilia); `status_xemonitor.sh` detecta
+  e reporta divergência de porta (exit 1); o GUI GTK4 vai preservar chaves
+  desconhecidas e a porta só muda com confirmação + restart da stack.
+- **Anti-regras**: (1) nunca editar `tcp_port`/`server_mode` na conf com a
+  stack de pé sem re-rodar `run_xemonitor.sh`; (2) a porta pertence ao
+  entrypoint — o GUI não deve ser caminho de edição de baixo risco; (3) ao
+  diagnosticar "não conecta", comparar SEMPRE a porta escutada
+  (`ss -tlnp | grep xemonitor-bridg`) com a da conf antes de culpar a rede.
+- **Caso real (2026-12-05, CachyOS)**: conf com `tcp_port=1607` (teste manual
+  do usuário) + unit na 9000 → cliente em loop de conexão na 1607. Fix:
+  `tcp_port=9000` + re-rodar entrypoint; status passou a detectar o caso.
+- **Refs**: sessão 2026-12-05, branch `rust-migration`.
