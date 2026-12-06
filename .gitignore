@@ -57,3 +57,6 @@ serial.zip
 # OS
 .DS_Store
 Thumbs.db
+
+# Minirootfs baixado na raiz (artefato de build, nunca versionar)
+alpine-minirootfs-*.tar.gz*
