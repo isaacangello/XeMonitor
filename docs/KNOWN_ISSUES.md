@@ -499,3 +499,30 @@ necessária. Se um sintoma reaparecer, consulte primeiro esta lista.
   do usuário) + unit na 9000 → cliente em loop de conexão na 1607. Fix:
   `tcp_port=9000` + re-rodar entrypoint; status passou a detectar o caso.
 - **Refs**: sessão 2026-12-05, branch `rust-migration`.
+
+## 38. Serial — zero bytes com scanner apitando e DTR/RTS ok (lado RS-232)
+- **Sintoma**: scanner Honeywell decodifica e **apita** (comportamento
+  normal), bridge com DTR+RTS ok (`status=0x26`), autosuspend off, sem
+  erros USB no dmesg, cliente/GUI conectados — e **zero bytes** chegam ao
+  driver (strace do reader: 117 `read()` = 0 durante 3 scans reais;
+  `xemonitor-scans-*.log` vazio; cliente sem `[scan]`).
+- **Diagnóstico por eliminação (2026-12-05, CachyOS, ch341 nativo)**:
+  USB ok (dmesg limpo desde boot), um único leitor no device (sem #26),
+  autosuspend off (sem #31), não é vhci (sem #5c), DTR/RTS ok (sem #1/#2b),
+  bridge 0.8.15 já validado com scan físico. Restou o **lado RS-232**:
+  cabo DB9 frouxo, ou **estado travado do firmware do scanner** — suspeito
+  principal: a retransmissão infinita sem ACK da **#34** deixou o scanner
+  em estado mudo (ficou dias sem ACK depois que o bridge saiu do ar).
+- **Recuperação (ordem barata primeiro)**:
+  1. **Power-cycle do scanner** (retirar cabo/alimentação 10s e voltar) —
+     reseta a máquina de estados serial (ACK/NAK);
+  2. Replug do CH340 (USB e/ou DB9);
+  3. Captura crua com python (bridge parado, DTR/RTS + 200ms) para isolar
+     código vs hardware;
+  4. Se a captura crua também zerar: cabo/adaptador/scanner (hardware).
+- **Anti-regra**: "scanner apita" só prova o **decodificador** — não prova
+  que a transmissão serial saiu. Com zero bytes, checar a cadeia física
+  antes de culpar código; e não deixar o scanner em modo serial **sem
+  bridge consumindo** por longos períodos (sem ACK, comportamento de
+  retransmissão/estado indefinido — ver #34).
+- **Refs**: sessão 2026-12-05 (`/tmp/opencode/bridge_scan_strace3.log`).
