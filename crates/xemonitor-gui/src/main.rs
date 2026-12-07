@@ -100,16 +100,17 @@ fn apply_theme() {
 }
 
 /// Instala o ícone do app (assets/xemonitor.ico → hicolor png) e registra
-/// o nome para a janela/desktop/bandeja.
+/// o nome para a janela/desktop/bandeja. No Wayland (KDE) a barra de
+/// tarefas/título casa o **app_id** da janela com um .desktop de mesmo
+/// nome — instalamos o alias `io.github.isaacangello.XeMonitor.desktop`.
 fn install_app_icon() {
-    let app = "xemonitor";
-    let dir = std::path::PathBuf::from(
+    let home = std::path::PathBuf::from(
         std::env::var("HOME").unwrap_or_else(|_| ".".into()),
-    )
-    .join(".local/share/icons/hicolor/256x256/apps");
+    );
+    let app = "xemonitor";
+    let dir = home.join(".local/share/icons/hicolor/256x256/apps");
     let png = dir.join(format!("{app}.png"));
-    let ok = std::fs::create_dir_all(&dir).is_ok() && png.exists();
-    if !ok {
+    if !(std::fs::create_dir_all(&dir).is_ok() && png.exists()) {
         match gtk4::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(ICON_BYTES)) {
             Ok(pb) => {
                 let _ = pb.savev(png.to_str().unwrap_or(""), "png", &[]);
@@ -117,11 +118,19 @@ fn install_app_icon() {
             Err(e) => eprintln!("[warn] icon decode: {e}"),
         }
     }
+    // Alias .desktop pelo app_id (taskbar/título no Wayland).
+    let apps_dir = home.join(".local/share/applications");
+    if std::fs::create_dir_all(&apps_dir).is_ok() {
+        let alias = apps_dir.join("io.github.isaacangello.XeMonitor.desktop");
+        if !alias.exists() {
+            let _ = std::fs::write(
+                &alias,
+                "[Desktop Entry]\nType=Application\nName=XeMonitor\nIcon=xemonitor\nExec=xemonitor-gui\n",
+            );
+        }
+    }
     let icons = gtk4::IconTheme::default();
-    let path = std::path::PathBuf::from(
-        std::env::var("HOME").unwrap_or_else(|_| ".".into()),
-    )
-    .join(".local/share/icons");
+    let path = home.join(".local/share/icons");
     icons.add_search_path(&path);
 }
 
