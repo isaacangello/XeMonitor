@@ -525,4 +525,26 @@ necessária. Se um sintoma reaparecer, consulte primeiro esta lista.
   antes de culpar código; e não deixar o scanner em modo serial **sem
   bridge consumindo** por longos períodos (sem ACK, comportamento de
   retransmissão/estado indefinido — ver #34).
-- **Refs**: sessão 2026-12-05 (`/tmp/opencode/bridge_scan_strace3.log`).
+- **GOLDEN RECIPE (testada e validada 2026-12-06 — usar sempre, nunca
+  re-derivar)**: abrir o device **by-id** bloqueante, **115200 8N1 raw**
+  (sem BRKINT/ICRNL/INPCK/ISTRIP/IXON, OPOST off, CS8+CREAD+CLOCAL,
+  ICANON/ECHO/ISIG/IEXTEN off), `TIOCMBIS (0x5416)` com **DTR|RTS**,
+  **dormir 1s APÓS o assert** (200ms é insuficiente em alguns estados do
+  ch341 — o teste direto de setembro usava 1s), ler com VMIN=0/VTIME.
+  Resultado: `7898405966679\r\n` limpo em 5 frames. O baud **115200 é
+  config de fábrica do scanner** (confirmado pelo fabricante, checkpoint
+  L794) — NÃO varrer bauds.
+- **Causa raiz do "leitor mudo" (fechada 2026-12-06)**: o estado de
+  DTR/RTS do ch341 é derrubado por QUALQUER outro processo que abra/feche
+  o device (close com HUPCL) — e o bridge só asserta no `open()` (o
+  keep-alive de 2s foi removido na v0.8.15, #34). Testes/scripts que
+  tocam o device com o bridge de pé deixam o leitor mudo até o restart
+  do bridge. O power-cycle do scanner "acordou" o transmissor (7 bytes
+  lixo = settle elétrico), que foi confundido com hardware ruim.
+- **Regra operacional (agora código)**: NENHUM processo além do bridge
+  abre o device em produção; `test_dtr_rts` roda SOMENTE antes do bridge
+  subir; repair/botões passam pelo entrypoint (`--repair`/`--set`), que
+  mantém essa ordem.
+- **Refs**: sessão 2026-12-05/06 (`/tmp/opencode/direct_test.log` —
+  golden recipe; `bridge_strace7.log` — bridge lendo limpo após assert
+  fresco).

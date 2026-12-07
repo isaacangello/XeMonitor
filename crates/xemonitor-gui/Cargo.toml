@@ -12,3 +12,4 @@ path = "src/main.rs"
 xemonitor-core = { path = "../xemonitor-core" }
 gtk4 = "0.9"
 libc = "0.2"
+ksni = "0.2"

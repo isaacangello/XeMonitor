@@ -31,6 +31,38 @@
   em execução (classe KNOWN_ISSUES #37 — a causa da "instabilidade de TCP"
   era drift de configuração, não rede).
 
+### Added
+
+- **Boot à prova de falhas (R1)** — `loginctl enable-linger` na instalação
+  (bridge user unit sobe no boot sem login); GUI via XDG autostart ao login.
+- **Reparo de 1 clique (R2)** — `run_xemonitor.sh --repair [--factory]`:
+  para cliente+bridge, restaura a conf (**LKG** = last known good, promovido
+  automaticamente a cada start validado; `--factory` restaura
+  `/etc/xemonitor/golden.conf` gravado pelo instalador), re-detecta o device
+  se o do golden sumiu, test DTR/RTS antes do bridge, sobe e valida TCP+HTTP.
+  Botões **Reparar (LKG)** e **Restaurar fábrica** na GUI.
+- **Presets de leitores (R4)** — `~/.config/xemonitor/readers.conf` (dono: GUI,
+  INI editável direto) com seções por leitor (device/baud/DTR-RTS/Enter);
+  janela filha **Leitores** (combobox + campos + Inserir/Salvar); conf ganha
+  `baud`/`reader` (unit recebe `--baud`); **portas configuráveis** (TCP/HTTP)
+  pela mesma janela; escrita da conf SEMPRE via `run_xemonitor.sh --set`
+  (dono: entrypoint — anti-drift #37).
+- **GUI tema dark-amber (R5)** — aparência adaptada do PVZ2 Gardendless
+  (Tauri/Rust, desktop/src/settings.css) via GtkCssProvider, com acentos
+  trocados para a família **dourada do ícone** (#f4c65d/#d8942f em fundo
+  #131007/#0a0805): cards radius 16px, botão primário âmbar, status
+  lime/gold/danger.
+- **i18n no GUI (R6)** — textos us/pt_br via `lang=` da conf (porta das
+  tabelas do src/i18n.zig).
+- **Ícone do app (R7)** — assets/xemonitor.ico embutido no binário e
+  instalado em hicolor 256x256 na primeira execução (janela + desktop).
+- **Bandeja (systray)** — SNI via ksni (ícone `xemonitor` + menu
+  Mostrar/Reparar/Sair); fechar a janela esconde para a bandeja.
+- **Seletor de idioma + idiomas extensíveis (R6)** — card Idioma na janela
+  Leitores (`--set lang=` via entrypoint, reinicia a GUI); novos idiomas:
+  criar `~/.config/xemonitor/langs/<id>.ini` com `# name: <Nome>` + chaves
+  (faltantes caem no fallback embutido pt_br/us).
+
 ### Fixed
 
 - Serial direta abre sem bloqueio, aplica DTR/RTS e não perde bytes alternados.

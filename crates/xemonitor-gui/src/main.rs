@@ -1,9 +1,12 @@
 //! XeMonitor GUI — GTK4 (porta de src/gui.zig; substitui o SDL3+dvui instável).
 //!
-//! Fase 2 (MVP funcional): status do bridge/cliente, histórico via SSE do
-//! bridge com backup xemonitor-scans-YYYY-MM-DD.log, controle do cliente.
-//! A conf é SOMENTE LEITURA — o entrypoint é dono da configuração
-//! (KNOWN_ISSUES #37: GUI não edita porta/modo).
+//! Aparência: tema dark-green adaptado do projeto PVZ2 Gardendless
+//! (Tauri/Rust, desktop/src/styles.css + settings.css) — tokens copiados:
+//! bg #07130d/#030a06, painéis radius 16px com gradiente rgba(23,54,34,.72)
+//! → rgba(9,24,15,.82), lime #b9ef7a, gold #f4c65d (botão primário),
+//! text #f2f8e8, muted #a7b9a4, danger #f08a72.
+//! i18n: t(key) us/pt_br via lang= da conf (dono: entrypoint).
+//! Conf: SOMENTE LEITURA (anti-drift KNOWN_ISSUES #37).
 
 use std::io::{Read, Write};
 use std::sync::mpsc::TryRecvError;
@@ -17,6 +20,326 @@ use gtk4::{
 
 const APP_ID: &str = "io.github.isaacangello.XeMonitor";
 const APP_VERSION: &str = env!("XEMONITOR_VERSION");
+const ICON_BYTES: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/xemonitor.ico"
+));
+
+// ---------------------------------------------------------------- tema
+
+/// Tema dark-amber (tokens do PVZ2 Gardendless com acentos TROCADOS para a
+/// família DOURADA do ícone do app — pedido do usuário 2026-12-06). GTK4 CSS
+/// não suporta box-shadow/transition/letter-spacing — adaptado.
+const THEME_CSS: &str = r#"
+window.root, window.dialog-root {
+  background:
+    radial-gradient(circle at 50% -10%, alpha(#d8942f, 0.18), transparent 42%),
+    linear-gradient(155deg, #131007, #0a0805);
+  color: #f6f2e2;
+}
+.panel {
+  margin: 0 0 14px;
+  padding: 16px 18px;
+  border: 1px solid alpha(#f4c65d, 0.16);
+  border-radius: 16px;
+  background:
+    linear-gradient(145deg, alpha(#2b2414, 0.72), alpha(#14110a, 0.82));
+}
+.panel-title { font-size: 17px; font-weight: 700; color: #f6f2e2; }
+.panel-hint  { font-size: 12px; color: #b3ab9a; }
+.subtitle    { font-size: 11px; color: #b3ab9a; }
+.status      { font-size: 13px; color: #b3ab9a; }
+.status-ok   { color: #f4c65d; }
+.status-warn { color: #e08a3c; }
+.status-err  { color: #f08a72; }
+.chip {
+  font-family: monospace; font-size: 11px; color: #ece2c8;
+  padding: 1px 6px; border: 1px solid alpha(#f4c65d, 0.16);
+  border-radius: 5px; background: alpha(white, 0.04);
+}
+button {
+  min-height: 40px; padding: 0 14px; border-radius: 10px;
+  border: 1px solid alpha(#f4c65d, 0.30);
+  background: alpha(#1f1a0e, 0.85); color: #f6f2e2;
+  font-weight: 700; font-size: 13px;
+}
+button:hover { border-color: alpha(#f4c65d, 0.50); }
+button.primary {
+  border-color: #f6cf70;
+  background: linear-gradient(180deg, #f8d374, #e7af3e);
+  color: #231b08;
+}
+button.lime {
+  border-color: alpha(#f4c65d, 0.50);
+  background: alpha(#f4c65d, 0.10);
+  color: #f8e3b0;
+}
+entry {
+  min-height: 38px; padding: 0 12px; border-radius: 10px;
+  border: 1px solid alpha(#f4c65d, 0.30);
+  background: alpha(#0c0a05, 0.82); color: #f6f2e2;
+}
+entry:focus-within { border-color: alpha(#f4c65d, 0.60); }
+combobox button { min-height: 36px; }
+checkbutton { color: #cfc7b2; font-size: 12px; }
+textview { background: alpha(#0c0a05, 0.55); color: #ece2c8; font-family: monospace; font-size: 12px; }
+textview text { background: transparent; color: #ece2c8; }
+scrolledwindow { border: 1px solid alpha(#f4c65d, 0.16); border-radius: 10px; background: alpha(#0c0a05, 0.55); }
+"#;
+
+fn apply_theme() {
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_data(THEME_CSS);
+    if let Some(display) = gtk4::gdk::Display::default() {
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}
+
+/// Instala o ícone do app (assets/xemonitor.ico → hicolor png) e registra
+/// o nome para a janela/desktop/bandeja.
+fn install_app_icon() {
+    let app = "xemonitor";
+    let dir = std::path::PathBuf::from(
+        std::env::var("HOME").unwrap_or_else(|_| ".".into()),
+    )
+    .join(".local/share/icons/hicolor/256x256/apps");
+    let png = dir.join(format!("{app}.png"));
+    let ok = std::fs::create_dir_all(&dir).is_ok() && png.exists();
+    if !ok {
+        match gtk4::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(ICON_BYTES)) {
+            Ok(pb) => {
+                let _ = pb.savev(png.to_str().unwrap_or(""), "png", &[]);
+            }
+            Err(e) => eprintln!("[warn] icon decode: {e}"),
+        }
+    }
+    let icons = gtk4::IconTheme::default();
+    let path = std::path::PathBuf::from(
+        std::env::var("HOME").unwrap_or_else(|_| ".".into()),
+    )
+    .join(".local/share/icons");
+    icons.add_search_path(&path);
+}
+
+// ---------------------------------------------------------------- i18n
+//
+// pt_br e us são embutidos; QUALQUER outro idioma: crie
+// ~/.config/xemonitor/langs/<id>.ini com `# name: <Nome>` + key = value
+// (as chaves seguem os pares abaixo; faltantes caem no fallback).
+
+type Table = &'static [(&'static str, &'static str)];
+
+const PT_BR: Table = &[
+    ("subtitle", "LEITOR SERIAL COMO TECLADO"),
+    ("panel_bridge", "Bridge"),
+    ("panel_history", "Histórico"),
+    ("panel_actions", "Ações"),
+    ("bridge_checking", "Bridge: verificando..."),
+    ("bridge_running", "Bridge: rodando (TCP {t} + HTTP {h})"),
+    ("bridge_partial", "Bridge: parcial (TCP aberto, HTTP falhou)"),
+    ("bridge_stopped", "Bridge: PARADO"),
+    ("client_running", "Cliente: rodando ({c})"),
+    ("client_stopped", "Cliente: parado (reiniciando com backoff...)"),
+    ("client_started", "Cliente iniciado manualmente"),
+    ("btn_start_client", "Iniciar cliente"),
+    ("btn_open_backup", "Abrir backup"),
+    ("btn_repair", "Reparar (LKG)"),
+    ("btn_factory", "Restaurar fábrica"),
+    ("btn_readers", "Leitores…"),
+    ("repair_lkg", "Reparo: restaurando LKG..."),
+    ("repair_factory", "Reparo: restaurando FÁBRICA (golden)..."),
+    ("repair_ok", "[OK] Reparo completo (bridge validado, cliente religando)"),
+    ("repair_fail", "[ERRO] Reparo falhou (ver console.log)"),
+    ("apply_ok", "[OK] Configuração aplicada e validada"),
+    ("apply_fail", "[ERRO] Falha ao aplicar (conf mantida; ver console.log)"),
+    ("sse_reconnecting", "SSE: reconectando em 2s..."),
+    ("readers_title", "XeMonitor — Leitores e Conexão"),
+    ("readers_preset", "Preset:"),
+    ("readers_name", "Nome:"),
+    ("readers_device", "Device:"),
+    ("readers_baud", "Baud:"),
+    ("readers_dtr", "DTR/RTS obrigatórios (Honeywell serial)"),
+    ("readers_enter", "Enviar Enter após o código"),
+    ("readers_tcp", "TCP do bridge:"),
+    ("readers_http", "HTTP/SSE (histórico):"),
+    ("readers_insert", "Inserir preset"),
+    ("readers_save", "Salvar"),
+    ("readers_apply", "Aplicar nova configuração"),
+    ("readers_ports", "Aplicar portas"),
+    ("readers_restore", "Restaurar padrões"),
+    ("readers_file", "Arquivo: {p} (editável direto; dono: GUI)"),
+    ("readers_new_label", "Leitor {n}"),
+    ("lang_title", "Idioma"),
+    ("lang_apply", "Aplicar idioma (reinicia a GUI)"),
+    ("tray_show", "Mostrar janela"),
+    ("tray_quit", "Sair"),
+    ("version_note", "v{v} · conf: entrypoint (só leitura) · {c}"),
+];
+
+const US: Table = &[
+    ("subtitle", "SERIAL SCANNER AS KEYBOARD"),
+    ("panel_bridge", "Bridge"),
+    ("panel_history", "History"),
+    ("panel_actions", "Actions"),
+    ("bridge_checking", "Bridge: checking..."),
+    ("bridge_running", "Bridge: running (TCP {t} + HTTP {h})"),
+    ("bridge_partial", "Bridge: partial (TCP up, HTTP failed)"),
+    ("bridge_stopped", "Bridge: STOPPED"),
+    ("client_running", "Client: running ({c})"),
+    ("client_stopped", "Client: stopped (restarting with backoff...)"),
+    ("client_started", "Client started manually"),
+    ("btn_start_client", "Start client"),
+    ("btn_open_backup", "Open backup"),
+    ("btn_repair", "Repair (LKG)"),
+    ("btn_factory", "Factory reset"),
+    ("btn_readers", "Readers…"),
+    ("repair_lkg", "Repair: restoring LKG..."),
+    ("repair_factory", "Repair: restoring FACTORY (golden)..."),
+    ("repair_ok", "[OK] Repair complete (bridge validated, client restarting)"),
+    ("repair_fail", "[ERROR] Repair failed (see console.log)"),
+    ("apply_ok", "[OK] Configuration applied and validated"),
+    ("apply_fail", "[ERROR] Apply failed (config kept; see console.log)"),
+    ("sse_reconnecting", "SSE: reconnecting in 2s..."),
+    ("readers_title", "XeMonitor — Readers & Connection"),
+    ("readers_preset", "Preset:"),
+    ("readers_name", "Name:"),
+    ("readers_device", "Device:"),
+    ("readers_baud", "Baud:"),
+    ("readers_dtr", "DTR/RTS required (Honeywell serial)"),
+    ("readers_enter", "Send Enter after the code"),
+    ("readers_tcp", "Bridge TCP:"),
+    ("readers_http", "HTTP/SSE (history):"),
+    ("readers_insert", "Insert preset"),
+    ("readers_save", "Save"),
+    ("readers_apply", "Apply new configuration"),
+    ("readers_ports", "Apply ports"),
+    ("readers_restore", "Restore defaults"),
+    ("readers_file", "File: {p} (direct-editable; owned by the GUI)"),
+    ("readers_new_label", "Reader {n}"),
+    ("lang_title", "Language"),
+    ("lang_apply", "Apply language (restarts the GUI)"),
+    ("tray_show", "Show window"),
+    ("tray_quit", "Quit"),
+    ("version_note", "v{v} · config: entrypoint (read-only) · {c}"),
+];
+
+pub struct I18n {
+    map: std::collections::HashMap<String, String>,
+}
+
+impl I18n {
+    pub fn get(&self, k: &str) -> String {
+        self.map.get(k).cloned().unwrap_or_default()
+    }
+}
+
+fn langs_dir() -> std::path::PathBuf {
+    xemonitor_core::paths::config_dir().join("langs")
+}
+
+/// Idiomas disponíveis: (id, nome de exibição). Embutidos + langs/*.ini
+/// (nome lido do comentário `# name: <Nome>`; default: o nome do arquivo).
+fn available_langs() -> Vec<(String, String)> {
+    let mut out = vec![
+        ("pt_br".to_string(), "Português (Brasil)".to_string()),
+        ("us".to_string(), "English".to_string()),
+    ];
+    let Ok(rd) = std::fs::read_dir(langs_dir()) else { return out };
+    let mut extra: Vec<(String, String)> = Vec::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(id) = name.strip_suffix(".ini") else { continue };
+        let mut display = id.to_string();
+        if let Ok(raw) = std::fs::read_to_string(e.path()) {
+            for line in raw.lines() {
+                let line = line.trim();
+                if let Some(n) = line.strip_prefix("# name:") {
+                    display = n.trim().to_string();
+                    break;
+                }
+            }
+        }
+        extra.push((id.to_string(), display));
+    }
+    extra.sort();
+    out.extend(extra);
+    out
+}
+
+fn build_i18n(lang: &str) -> I18n {
+    let base: Table = if lang.starts_with("us") || lang.starts_with("en") {
+        US
+    } else {
+        PT_BR
+    };
+    let mut map: std::collections::HashMap<String, String> =
+        base.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    // overlay: langs/<lang>.ini (chave faltante → fallback embutido)
+    let f = langs_dir().join(format!("{lang}.ini"));
+    if let Ok(raw) = std::fs::read_to_string(f) {
+        for line in raw.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                map.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+    }
+    I18n { map }
+}
+
+// ---------------------------------------------------------------- conf
+
+struct Conf {
+    tcp_host: String,
+    tcp_port: u16,
+    http_port: u16,
+    client_path: String,
+    auto_start: bool,
+    serial_device: String,
+    baud: String,
+    reader: String,
+    lang: String,
+}
+
+fn read_conf() -> Conf {
+    let dir = xemonitor_core::paths::config_dir();
+    let raw = std::fs::read_to_string(dir.join("xemonitor-gui.conf")).unwrap_or_default();
+    let mut c = Conf {
+        tcp_host: "127.0.0.1".into(),
+        tcp_port: 9000,
+        http_port: 9001,
+        client_path: "/usr/local/bin/xemonitor".into(),
+        auto_start: true,
+        serial_device: "/dev/ttyUSB0".into(),
+        baud: "115200".into(),
+        reader: String::new(),
+        lang: "pt_br".into(),
+    };
+    for line in raw.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let v = v.trim().to_string();
+        match k {
+            "tcp_host" => c.tcp_host = v,
+            "tcp_port" => c.tcp_port = v.parse().unwrap_or(9000),
+            "http_port" => c.http_port = v.parse().unwrap_or(9001),
+            "client_path" => c.client_path = v,
+            "auto_start" => c.auto_start = v == "true" || v == "1",
+            "serial_device" => c.serial_device = v,
+            "baud" => c.baud = v,
+            "reader" => c.reader = v,
+            "lang" => c.lang = v,
+            _ => {} // chaves desconhecidas são ignoradas (nunca descartadas: GUI não reescreve)
+        }
+    }
+    c
+}
 
 // ---------------------------------------------------------------- presets
 
@@ -105,47 +428,7 @@ fn entrypoint_path() -> std::path::PathBuf {
     if p.exists() { p } else { std::path::PathBuf::from("./run_xemonitor.sh") }
 }
 
-struct Conf {
-    tcp_host: String,
-    tcp_port: u16,
-    http_port: u16,
-    client_path: String,
-    auto_start: bool,
-    serial_device: String,
-    baud: String,
-    reader: String,
-}
-
-fn read_conf() -> Conf {
-    let dir = xemonitor_core::paths::config_dir();
-    let raw = std::fs::read_to_string(dir.join("xemonitor-gui.conf")).unwrap_or_default();
-    let mut c = Conf {
-        tcp_host: "127.0.0.1".into(),
-        tcp_port: 9000,
-        http_port: 9001,
-        client_path: "/usr/local/bin/xemonitor".into(),
-        auto_start: true,
-        serial_device: "/dev/ttyUSB0".into(),
-        baud: "115200".into(),
-        reader: String::new(),
-    };
-    for line in raw.lines() {
-        let Some((k, v)) = line.split_once('=') else { continue };
-        let v = v.trim().to_string();
-        match k {
-            "tcp_host" => c.tcp_host = v,
-            "tcp_port" => c.tcp_port = v.parse().unwrap_or(9000),
-            "http_port" => c.http_port = v.parse().unwrap_or(9001),
-            "client_path" => c.client_path = v,
-            "auto_start" => c.auto_start = v == "true" || v == "1",
-            "serial_device" => c.serial_device = v,
-            "baud" => c.baud = v,
-            "reader" => c.reader = v,
-            _ => {} // chaves desconhecidas são ignoradas (nunca descartadas: GUI não reescreve)
-        }
-    }
-    c
-}
+// ---------------------------------------------------------------- scans
 
 fn scans_backup_path() -> std::path::PathBuf {
     let date = xemonitor_core::timefmt::today_date();
@@ -176,7 +459,9 @@ fn parse_sse(line: &[u8]) -> Option<(String, i64)> {
     Some((code, ts))
 }
 
-fn bridge_status_str(conf: &Conf) -> String {
+// ---------------------------------------------------------------- bridge/cliente
+
+fn bridge_status_str(conf: &Conf, t: &I18n) -> String {
     // /health vai para a porta HTTP (9001); a TCP (9000) é cru e não fala HTTP.
     let tcp_ok = std::net::TcpStream::connect((conf.tcp_host.as_str(), conf.tcp_port)).is_ok();
     let http_ok = match std::net::TcpStream::connect((conf.tcp_host.as_str(), conf.http_port)) {
@@ -197,11 +482,12 @@ fn bridge_status_str(conf: &Conf) -> String {
         Err(_) => false,
     };
     match (tcp_ok, http_ok) {
-        (true, true) => {
-            format!("Bridge: rodando (TCP {} + HTTP {})", conf.tcp_port, conf.http_port)
-        }
-        (true, false) => "Bridge: parcial (TCP aberto, HTTP falhou)".into(),
-        (false, _) => "Bridge: PARADO".into(),
+        (true, true) => t
+            .get("bridge_running")
+            .replace("{t}", &conf.tcp_port.to_string())
+            .replace("{h}", &conf.http_port.to_string()),
+        (true, false) => t.get("bridge_partial").into(),
+        (false, _) => t.get("bridge_stopped").into(),
     }
 }
 
@@ -220,18 +506,90 @@ fn spawn_client(conf: &Conf) -> Option<std::process::Child> {
         .ok()
 }
 
+// ---------------------------------------------------------------- msg
+
 enum Msg {
     Scan(String, i64),
-    Status(String),
+    Status(String, bool), // (texto, ok=verde / err=vermelho / false=cinza)
     ClientRunning,
     ClientGone,
     RepairDone(String),
+    ShowWindow,
+    Quit,
+}
+
+// ---- bandeja (SNI via ksni; ícone = hicolor/xemonitor instalado no start)
+struct TrayMenu {
+    tx: std::sync::mpsc::Sender<Msg>,
+    show: String,
+    repair: String,
+    quit: String,
+}
+
+impl ksni::Tray for TrayMenu {
+    fn id(&self) -> String {
+        "xemonitor".into()
+    }
+    fn icon_name(&self) -> String {
+        "xemonitor".into()
+    }
+    fn title(&self) -> String {
+        "XeMonitor".into()
+    }
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        use ksni::menu::*;
+        let tx_show = self.tx.clone();
+        let tx_rep = self.tx.clone();
+        let tx_quit = self.tx.clone();
+        let (show, repair, quit) = (self.show.clone(), self.repair.clone(), self.quit.clone());
+        vec![
+            StandardItem {
+                label: show,
+                activate: std::boxed::Box::new(move |_t| {
+                    let _ = tx_show.send(Msg::ShowWindow);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: repair,
+                activate: std::boxed::Box::new(move |_t| {
+                    let ok = std::process::Command::new("bash")
+                        .arg("/usr/local/bin/run_xemonitor.sh")
+                        .arg("--repair")
+                        .stdout(std::process::Stdio::null())
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false);
+                    let _ = tx_rep.send(Msg::Status(
+                        if ok {
+                            "[OK] Reparo completo (bandeja)".into()
+                        } else {
+                            "[ERRO] Reparo falhou (bandeja)".into()
+                        },
+                        ok,
+                    ));
+                }),
+                ..Default::default()
+            }
+            .into(),
+            ksni::MenuItem::Separator,
+            StandardItem {
+                label: quit,
+                activate: std::boxed::Box::new(move |_t| {
+                    let _ = tx_quit.send(Msg::Quit);
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ]
+    }
 }
 
 fn main() {
     let log_path = xemonitor_core::logx::init();
     eprintln!("[info] log file: {log_path}");
-    eprintln!("[info] xemonitor-gui {} (GTK4)", APP_VERSION);
+    eprintln!("[info] xemonitor-gui {APP_VERSION} (GTK4)");
 
     let app = Application::builder().application_id(APP_ID).build();
     // O entrypoint executa com --replace --bridge-ready: registra (e ignora)
@@ -258,61 +616,115 @@ fn main() {
 }
 
 fn build_ui(app: &Application) {
+    apply_theme();
+    install_app_icon();
+
     let conf = Arc::new(read_conf());
+    let t = Arc::new(build_i18n(&conf.lang));
+
     let window = ApplicationWindow::builder()
         .application(app)
-        .title(format!("XeMonitor {APP_VERSION} — GTK4"))
-        .default_width(560)
-        .default_height(520)
+        .title("XeMonitor")
+        .default_width(600)
+        .default_height(640)
+        .css_classes(["root"])
         .build();
 
-    let status = Label::new(Some("Bridge: verificando..."));
-    let client_lbl = Label::new(Some("Cliente: —"));
+    // ---- header (título + subtítulo, estilo Gardendless)
+    let header = Box::new(Orientation::Vertical, 0);
+    let title = Label::new(Some("XeMonitor"));
+    title.add_css_class("panel-title");
+    let subtitle = Label::new(Some(&t.get("subtitle")));
+    subtitle.add_css_class("subtitle");
+    header.append(&title);
+    header.append(&subtitle);
+
+    // ---- card Bridge
+    let card_bridge = Box::new(Orientation::Vertical, 6);
+    card_bridge.add_css_class("panel");
+    let b_title = Label::new(Some(&t.get("panel_bridge")));
+    b_title.add_css_class("panel-title");
+    let status = Label::new(Some(&t.get("bridge_checking")));
+    status.add_css_class("status");
+    status.set_halign(gtk4::Align::Start);
+    let client_lbl = Label::new(Some(&t.get("client_running").replace("{c}", "")));
+    client_lbl.add_css_class("status");
+    client_lbl.set_halign(gtk4::Align::Start);
+    card_bridge.append(&b_title);
+    card_bridge.append(&status);
+    card_bridge.append(&client_lbl);
+
+    // ---- card Histórico
+    let card_hist = Box::new(Orientation::Vertical, 6);
+    card_hist.add_css_class("panel");
+    let h_title = Label::new(Some(&t.get("panel_history")));
+    h_title.add_css_class("panel-title");
     let hist = TextView::new();
     hist.set_editable(false);
     hist.set_monospace(true);
-    let scroll = ScrolledWindow::builder()
-        .child(&hist)
-        .vexpand(true)
-        .build();
+    hist.set_height_request(220);
+    let scroll = ScrolledWindow::builder().child(&hist).vexpand(true).build();
+    scroll.set_height_request(220);
+    card_hist.append(&h_title);
+    card_hist.append(&scroll);
 
+    // ---- card Ações
+    let card_act = Box::new(Orientation::Vertical, 8);
+    card_act.add_css_class("panel");
+    let a_title = Label::new(Some(&t.get("panel_actions")));
+    a_title.add_css_class("panel-title");
     let btn_row = Box::new(Orientation::Horizontal, 8);
-    let btn_client = Button::with_label("Iniciar cliente");
-    let btn_backup = Button::with_label("Abrir backup");
-    let btn_repair = Button::with_label("Reparar (LKG)");
-    let btn_factory = Button::with_label("Restaurar fábrica");
-    let btn_readers = Button::with_label("Leitores...");
+    let btn_client = Button::with_label(&t.get("btn_start_client"));
+    let btn_backup = Button::with_label(&t.get("btn_open_backup"));
+    let btn_repair = Button::with_label(&t.get("btn_repair"));
+    let btn_factory = Button::with_label(&t.get("btn_factory"));
+    let btn_readers = Button::with_label(&t.get("btn_readers"));
+    btn_repair.add_css_class("lime");
+    btn_readers.add_css_class("primary");
     btn_row.append(&btn_client);
     btn_row.append(&btn_backup);
     btn_row.append(&btn_repair);
     btn_row.append(&btn_factory);
     btn_row.append(&btn_readers);
+    let ver = Label::new(Some(
+        &t.get("version_note").replace("{v}", APP_VERSION).replace("{c}", &conf.client_path),
+    ));
+    ver.add_css_class("panel-hint");
+    ver.set_halign(gtk4::Align::Start);
+    card_act.append(&a_title);
+    card_act.append(&btn_row);
+    card_act.append(&ver);
 
-    let vbox = Box::new(Orientation::Vertical, 8);
-    vbox.set_margin_top(12);
-    vbox.set_margin_bottom(12);
-    vbox.set_margin_start(12);
-    vbox.set_margin_end(12);
-    vbox.append(&status);
-    vbox.append(&client_lbl);
-    vbox.append(&scroll);
-    vbox.append(&btn_row);
-    let ver = Label::new(Some(&format!(
-        "v{APP_VERSION} · fonte da conf: entrypoint (só leitura) · {}",
-        conf.client_path
-    )));
-    vbox.append(&ver);
+    let vbox = Box::new(Orientation::Vertical, 12);
+    vbox.set_margin_top(16);
+    vbox.set_margin_bottom(16);
+    vbox.set_margin_start(16);
+    vbox.set_margin_end(16);
+    vbox.append(&header);
+    vbox.append(&card_bridge);
+    vbox.append(&card_hist);
+    vbox.append(&card_act);
 
     window.set_child(Some(&vbox));
     window.present();
 
+    // Fechar → esconder para a bandeja (o ícone reabre).
+    {
+        let w = window.clone();
+        window.connect_close_request(move |_| {
+            w.hide();
+            gtk4::glib::Propagation::Stop
+        });
+    }
+
+
     // ---- canal UI <- threads (std mpsc + dreno por timeout na thread de UI)
     let (tx, rx) = std::sync::mpsc::channel::<Msg>();
     let hist_buf = hist.buffer();
-    let mut end = hist_buf.end_iter();
 
     // backfill do backup de hoje (o arquivo é a fonte persistente)
     if let Ok(data) = std::fs::read_to_string(scans_backup_path()) {
+        let mut end = hist_buf.end_iter();
         for line in data.lines().rev().take(200).collect::<Vec<_>>().into_iter().rev() {
             hist_buf.insert(&mut end, &format!("{line}\n"));
         }
@@ -322,6 +734,7 @@ fn build_ui(app: &Application) {
     {
         let conf = Arc::clone(&conf);
         let tx = tx.clone();
+        let sse_msg = t.get("sse_reconnecting").to_string();
         std::thread::spawn(move || {
             loop {
                 let addr = format!("{}:{}", conf.tcp_host, conf.http_port);
@@ -349,9 +762,24 @@ fn build_ui(app: &Application) {
                         }
                     }
                 }
-                let _ = tx.send(Msg::Status("SSE: reconectando em 2s...".into()));
+                let _ = tx.send(Msg::Status(sse_msg.clone(), false));
                 std::thread::sleep(std::time::Duration::from_secs(2));
             }
+        });
+    }
+
+    // ---- bandeja em thread própria (ksni bloqueia)
+    {
+        let tx_tray = tx.clone();
+        let t_tr = Arc::clone(&t);
+        std::thread::spawn(move || {
+            let menu = TrayMenu {
+                tx: tx_tray,
+                show: t_tr.get("tray_show"),
+                repair: t_tr.get("btn_repair"),
+                quit: t_tr.get("tray_quit"),
+            };
+            ksni::TrayService::new(menu).spawn();
         });
     }
 
@@ -359,8 +787,10 @@ fn build_ui(app: &Application) {
     {
         let conf = Arc::clone(&conf);
         let tx = tx.clone();
+        let t2 = Arc::clone(&t);
         std::thread::spawn(move || loop {
-            let _ = tx.send(Msg::Status(bridge_status_str(&conf)));
+            let s = bridge_status_str(&conf, &t2);
+            let _ = tx.send(Msg::Status(s, true));
             std::thread::sleep(std::time::Duration::from_secs(2));
         });
     }
@@ -395,7 +825,10 @@ fn build_ui(app: &Application) {
     let client_c = client_lbl.clone();
     let buf_c = hist_buf.clone();
     let view_c = hist.clone();
+    let win_c = window.clone();
+    let app_c = app.clone();
     let client_target = format!("{} --tcp {}:{}", conf.client_path, conf.tcp_host, conf.tcp_port);
+    let t_c = Arc::clone(&t);
     gtk4::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
         loop {
             match rx.try_recv() {
@@ -412,14 +845,34 @@ fn build_ui(app: &Application) {
                     buf_c.insert(&mut e, &format!("{hms} {code}\n"));
                     view_c.scroll_to_iter(&mut buf_c.end_iter(), 0.0, true, 0.0, 1.0);
                 }
-                Ok(Msg::Status(s)) => status_c.set_text(&s),
+                Ok(Msg::Status(s, ok)) => {
+                    status_c.set_text(&s);
+                    status_c.remove_css_class("status-ok");
+                    status_c.remove_css_class("status-err");
+                    if ok {
+                        status_c.add_css_class("status-ok");
+                    }
+                }
                 Ok(Msg::ClientRunning) => {
-                    client_c.set_text(&format!("Cliente: rodando ({client_target})"))
+                    client_c.set_text(
+                        &t_c.get("client_running").replace("{c}", &client_target),
+                    );
                 }
-                Ok(Msg::ClientGone) => {
-                    client_c.set_text("Cliente: parado (reiniciando com backoff...)")
+                Ok(Msg::ClientGone) => client_c.set_text(&t_c.get("client_stopped")),
+                Ok(Msg::RepairDone(s)) => {
+                    status_c.set_text(&s);
+                    status_c.remove_css_class("status-ok");
+                    status_c.remove_css_class("status-err");
+                    if s.starts_with("[OK]") {
+                        status_c.add_css_class("status-ok");
+                    } else {
+                        status_c.add_css_class("status-err");
+                    }
                 }
-                Ok(Msg::RepairDone(s)) => status_c.set_text(&s),
+                Ok(Msg::ShowWindow) => {
+                    win_c.present();
+                }
+                Ok(Msg::Quit) => app_c.quit(),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break,
             }
@@ -431,10 +884,11 @@ fn build_ui(app: &Application) {
     {
         let conf = Arc::clone(&conf);
         let tx = tx.clone();
+        let t_b = Arc::clone(&t);
         btn_client.connect_clicked(move |_| {
             kill_stale_client();
             if spawn_client(&conf).is_some() {
-                let _ = tx.send(Msg::Status("Cliente iniciado manualmente".into()));
+                let _ = tx.send(Msg::Status(t_b.get("client_started").into(), true));
             }
         });
     }
@@ -447,12 +901,13 @@ fn build_ui(app: &Application) {
                 .spawn();
         });
     }
-    // Reparar (LKG) / Restaurar fábrica: roda o entrypoint --repair async.
     {
         let tx_r = tx.clone();
-        btn_repair.connect_clicked(move |_| run_repair(false, tx_r.clone()));
+        let t_r = Arc::clone(&t);
+        btn_repair.connect_clicked(move |_| run_repair(false, tx_r.clone(), &t_r));
         let tx_f = tx.clone();
-        btn_factory.connect_clicked(move |_| run_repair(true, tx_f.clone()));
+        let t_f = Arc::clone(&t);
+        btn_factory.connect_clicked(move |_| run_repair(true, tx_f.clone(), &t_f));
     }
     {
         let conf_c = Arc::clone(&conf);
@@ -464,65 +919,73 @@ fn build_ui(app: &Application) {
     }
 }
 
+// ---------------------------------------------------------------- repair/apply
+
 /// Reparo de 1 clique: `run_xemonitor.sh --repair [--factory]` em thread;
 /// o resultado chega via Msg::RepairDone (a GUI NÃO é tocada pelo repair).
-fn run_repair(factory: bool, tx: std::sync::mpsc::Sender<Msg>) {
+fn run_repair(factory: bool, tx: std::sync::mpsc::Sender<Msg>, t: &I18n) {
     let mut cmd = std::process::Command::new("bash");
     cmd.arg(entrypoint_path()).arg("--repair");
     if factory {
         cmd.arg("--factory");
     }
-    let _ = tx.send(Msg::Status(if factory {
-        "Reparo: restaurando FÁBRICA (golden)...".to_string()
-    } else {
-        "Reparo: restaurando LKG...".to_string()
-    }));
+    let _ = tx.send(Msg::Status(
+        if factory { t.get("repair_factory") } else { t.get("repair_lkg") }.to_string(),
+        false,
+    ));
     std::thread::spawn(move || {
         let ok = cmd
             .stdout(std::process::Stdio::null())
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
-        let _ = tx.send(Msg::RepairDone(if ok {
-            "[OK] Reparo completo (bridge validado, cliente religando)".into()
-        } else {
-            "[ERRO] Reparo falhou (ver ~/.config/xemonitor/console.log)".into()
-        }));
+        let s = build_i18n(&read_conf().lang);
+        let _ = tx.send(Msg::RepairDone(
+            if ok { s.get("repair_ok") } else { s.get("repair_fail") },
+        ));
     });
 }
+
 
 /// Aplica mudanças via entrypoint (--set ... --bridge-only) em thread;
 /// o bridge é reconciliado/reiniciado e o health valida. Resultado via
 /// Msg::RepairDone. Nunca escreve a conf direto (dono: entrypoint).
-fn run_apply(args: &[&str], tx: std::sync::mpsc::Sender<Msg>) {
+fn run_apply(args: &[String], tx: std::sync::mpsc::Sender<Msg>, _t: &I18n) {
     let mut cmd = std::process::Command::new("bash");
     cmd.arg(entrypoint_path()).arg("--set");
     for a in args {
         cmd.arg(a);
     }
     cmd.arg("--bridge-only");
-    let _ = tx.send(Msg::Status(format!("Aplicando: --set {} ...", args.join(" "))));
+    let _ = tx.send(Msg::Status(
+        format!("--set {} ...", args.join(" ")),
+        false,
+    ));
     std::thread::spawn(move || {
         let ok = cmd
             .stdout(std::process::Stdio::null())
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
-        let _ = tx.send(Msg::RepairDone(if ok {
-            "[OK] Configuração aplicada e validada".into()
-        } else {
-            "[ERRO] Falha ao aplicar (conf mantida; ver console.log)".into()
-        }));
+        let s = build_i18n(&read_conf().lang);
+        let _ = tx.send(Msg::RepairDone(
+            if ok { s.get("repair_ok") } else { s.get("repair_fail") },
+        ));
+        
     });
 }
 
+// ---------------------------------------------------------------- leitores
+
 /// Janela filha "Leitores": presets (readers.conf, dono: GUI) + portas.
 fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Sender<Msg>) {
+    let t = Arc::new(build_i18n(&conf.lang));
     let win = ApplicationWindow::builder()
         .application(app)
-        .title("XeMonitor — Leitores e Conexão")
-        .default_width(520)
-        .default_height(420)
+        .title(&t.get("readers_title"))
+        .default_width(560)
+        .default_height(480)
+        .css_classes(["root"])
         .build();
 
     let presets = Arc::new(load_presets(conf));
@@ -531,7 +994,6 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     for p in presets.iter() {
         combo.append(Some(&p.id), &format!("{} ({})", p.label, p.id));
     }
-    // seleciona o ativo (conf.reader) ou o primeiro
     let active_idx = presets
         .iter()
         .position(|p| p.id == conf.reader)
@@ -541,33 +1003,106 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     let lbl = Entry::new();
     let dev = Entry::new();
     let baud = Entry::new();
-    let dtr = CheckButton::with_label("DTR/RTS obrigatórios (Honeywell serial)");
-    let ent = CheckButton::with_label("Enviar Enter após o código");
+    let dtr = CheckButton::with_label(&t.get("readers_dtr"));
+    let ent = CheckButton::with_label(&t.get("readers_enter"));
     let tcp = Entry::new();
     let http = Entry::new();
+
+    let card_preset = Box::new(Orientation::Vertical, 6);
+    card_preset.add_css_class("panel");
+    let pt = Label::new(Some(&t.get("readers_preset")));
+    pt.add_css_class("panel-title");
+    card_preset.append(&pt);
 
     let grid = gtk4::Grid::new();
     grid.set_row_spacing(6);
     grid.set_column_spacing(10);
     fn add_row<W: IsA<gtk4::Widget>>(g: &gtk4::Grid, r: i32, name: &str, w: &W) {
-        g.attach(&Label::new(Some(name)), 0, r, 1, 1);
+        let l = Label::new(Some(name));
+        l.set_halign(gtk4::Align::Start);
+        l.add_css_class("panel-hint");
+        g.attach(&l, 0, r, 1, 1);
         g.attach(w, 1, r, 1, 1);
     }
-    add_row(&grid, 0, "Preset:", &combo);
-    add_row(&grid, 1, "Nome:", &lbl);
-    add_row(&grid, 2, "Device:", &dev);
-    add_row(&grid, 3, "Baud:", &baud);
+    add_row(&grid, 1, &t.get("readers_name"), &lbl);
+    add_row(&grid, 2, &t.get("readers_device"), &dev);
+    add_row(&grid, 3, &t.get("readers_baud"), &baud);
     grid.attach(&dtr, 1, 4, 1, 1);
     grid.attach(&ent, 1, 5, 1, 1);
-    add_row(&grid, 6, "TCP do bridge:", &tcp);
-    add_row(&grid, 7, "HTTP/SSE (histórico):", &http);
 
+    let card_conn = Box::new(Orientation::Vertical, 6);
+    card_conn.add_css_class("panel");
+    let ct = Label::new(Some(&t.get("readers_tcp").split(':').next().unwrap_or("TCP")));
+    ct.add_css_class("panel-title");
+    let grid2 = gtk4::Grid::new();
+    grid2.set_row_spacing(6);
+    grid2.set_column_spacing(10);
+    add_row(&grid2, 0, &t.get("readers_tcp"), &tcp);
+    add_row(&grid2, 1, &t.get("readers_http"), &http);
+    card_conn.append(&ct);
+    card_conn.append(&grid2);
+
+    // ---- card Idioma (pt_br/us embutidos + langs/<id>.ini customizáveis)
+    let card_lang = Box::new(Orientation::Vertical, 6);
+    card_lang.add_css_class("panel");
+    let lt = Label::new(Some(&t.get("lang_title")));
+    lt.add_css_class("panel-title");
+    let lang_combo = ComboBoxText::new();
+    let mut active_lang = None;
+    for (id, name) in available_langs() {
+        lang_combo.append(Some(&id), &format!("{name} ({id})"));
+        if id == conf.lang {
+            active_lang = Some(id);
+        }
+    }
+    if let Some(id) = active_lang {
+        lang_combo.set_active(Some(
+            available_langs().iter().position(|(i, _)| *i == id).unwrap_or(0) as u32,
+        ));
+    } else {
+        lang_combo.set_active(Some(0));
+    }
+    let b_lang = Button::with_label(&t.get("lang_apply"));
+    b_lang.add_css_class("primary");
+    card_lang.append(&lt);
+    card_lang.append(&lang_combo);
+    card_lang.append(&b_lang);
+
+    let row = Box::new(Orientation::Horizontal, 8);
+    let b_new = Button::with_label(&t.get("readers_insert"));
+    let b_save = Button::with_label(&t.get("readers_save"));
+    let b_apply = Button::with_label(&t.get("readers_apply"));
+    b_apply.add_css_class("primary");
+    let b_ports = Button::with_label(&t.get("readers_ports"));
+    let b_golden = Button::with_label(&t.get("readers_restore"));
+    row.append(&b_new);
+    row.append(&b_save);
+    row.append(&b_apply);
+    row.append(&b_ports);
+    row.append(&b_golden);
+
+    let note = Label::new(Some(
+        &t.get("readers_file").replace("{p}", &readers_conf_path().display().to_string()),
+    ));
+    note.add_css_class("panel-hint");
+    note.set_halign(gtk4::Align::Start);
+
+    let vbox = Box::new(Orientation::Vertical, 12);
+    vbox.set_margin_top(16);
+    vbox.set_margin_bottom(16);
+    vbox.set_margin_start(16);
+    vbox.set_margin_end(16);
+    vbox.append(&card_preset);
+    vbox.append(&card_conn);
+    vbox.append(&card_lang);
+    vbox.append(&row);
+    vbox.append(&note);
+    win.set_child(Some(&vbox));
+
+    // combo → preenche campos
     let presets_c = Arc::clone(&presets);
-    let lbl_c = lbl.clone();
-    let dev_c = dev.clone();
-    let baud_c = baud.clone();
-    let dtr_c = dtr.clone();
-    let ent_c = ent.clone();
+    let (lbl_c, dev_c, baud_c, dtr_c, ent_c) =
+        (lbl.clone(), dev.clone(), baud.clone(), dtr.clone(), ent.clone());
     combo.connect_changed(move |c| {
         if let Some(id) = c.active_id() {
             if let Some(p) = presets_c.iter().find(|p| p.id == id) {
@@ -589,39 +1124,10 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     tcp.set_text(&conf.tcp_port.to_string());
     http.set_text(&conf.http_port.to_string());
 
-    let row = Box::new(Orientation::Horizontal, 8);
-    let b_new = Button::with_label("Inserir preset");
-    let b_save = Button::with_label("Salvar");
-    let b_apply = Button::with_label("Aplicar nova configuração");
-    let b_ports = Button::with_label("Aplicar portas");
-    let b_golden = Button::with_label("Restaurar padrões");
-    row.append(&b_new);
-    row.append(&b_save);
-    row.append(&b_apply);
-    row.append(&b_ports);
-    row.append(&b_golden);
-
-    let vbox = Box::new(Orientation::Vertical, 10);
-    vbox.set_margin_top(12);
-    vbox.set_margin_bottom(12);
-    vbox.set_margin_start(12);
-    vbox.set_margin_end(12);
-    vbox.append(&grid);
-    vbox.append(&row);
-
-    let note = Label::new(Some(&format!(
-        "Arquivo: {} (editável direto; dono: GUI)",
-        readers_conf_path().display()
-    )));
-    vbox.append(&note);
-    win.set_child(Some(&vbox));
-
-    // ---- handlers
-    let presets_s = Arc::clone(&presets);
-    let combo_s = combo.clone();
-    let (lbl_s, dev_s, baud_s, dtr_s, ent_s) = (lbl.clone(), dev.clone(), baud.clone(), dtr.clone(), ent.clone());
+    // Inserir preset
+    let combo_n = combo.clone();
     b_new.connect_clicked(move |_| {
-        let mut list = load_presets_from(&presets_s);
+        let mut list = load_presets(&read_conf());
         let n = list.len() + 1;
         list.push(Preset {
             id: format!("leitor-{n}"),
@@ -632,74 +1138,98 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
             enter: true,
         });
         if save_presets(&list).is_ok() {
-            combo_s.append(Some(&format!("leitor-{n}")), &format!("Leitor {n} (leitor-{n})"));
-            combo_s.set_active(Some((list.len() - 1) as u32));
-            let _ = (&lbl_s, &dev_s, &baud_s, &dtr_s, &ent_s);
+            combo_n.append(Some(&format!("leitor-{n}")), &format!("Leitor {n} (leitor-{n})"));
+            combo_n.set_active(Some((list.len() - 1) as u32));
         }
     });
 
-    // Salvar: atualiza a seção selecionada com os campos e grava o arquivo.
-    let presets_sv = Arc::clone(&presets);
-    let combo_sv = combo.clone();
-    let (lbl_v, dev_v, baud_v, dtr_v, ent_v) = (lbl.clone(), dev.clone(), baud.clone(), dtr.clone(), ent.clone());
+    // Salvar
+    let (lbl_s, dev_s, baud_s, dtr_s, ent_s) =
+        (lbl.clone(), dev.clone(), baud.clone(), dtr.clone(), ent.clone());
+    let combo_s = combo.clone();
     b_save.connect_clicked(move |_| {
-        let Some(id) = combo_sv.active_id().map(|s| s.to_string()) else { return };
-        let mut list = load_presets_from(&presets_sv);
+        let Some(id) = combo_s.active_id().map(|s| s.to_string()) else { return };
+        let mut list = load_presets(&read_conf());
         if let Some(p) = list.iter_mut().find(|p| p.id == id) {
-            p.label = lbl_v.text().to_string();
-            p.device = dev_v.text().to_string();
-            p.baud = baud_v.text().to_string();
-            p.dtr_rts = dtr_v.is_active();
-            p.enter = ent_v.is_active();
+            p.label = lbl_s.text().to_string();
+            p.device = dev_s.text().to_string();
+            p.baud = baud_s.text().to_string();
+            p.dtr_rts = dtr_s.is_active();
+            p.enter = ent_s.is_active();
         }
         let _ = save_presets(&list);
     });
 
-    // Aplicar: salva e pede ao entrypoint (--set serial_device/baud/reader).
+    // Aplicar preset ao sistema
     let tx_a = tx.clone();
-    let presets_a = Arc::clone(&presets);
-    let combo_a = combo.clone();
     let (dev_a, baud_a) = (dev.clone(), baud.clone());
+    let combo_a = combo.clone();
     b_apply.connect_clicked(move |_| {
         let Some(id) = combo_a.active_id().map(|s| s.to_string()) else { return };
         let device = dev_a.text().to_string();
         let baud = baud_a.text().to_string();
-        let mut list = load_presets_from(&presets_a);
-        if let Some(p) = list.iter_mut().find(|p| p.id == id) {
-            p.device = device.clone();
-            p.baud = baud.clone();
-        }
-        let _ = save_presets(&list);
+        let t = build_i18n(&read_conf().lang);
         run_apply(
-            &[
-                &format!("serial_device={device}"),
-                &format!("baud={baud}"),
-                &format!("reader={id}"),
+            &vec![
+                format!("serial_device={device}"),
+                format!("baud={baud}"),
+                format!("reader={id}"),
             ],
             tx_a.clone(),
+            &t,
         );
     });
 
-    // Aplicar portas: --set tcp_port/http_port (--bridge-only valida).
+    // Aplicar portas
     let tx_p = tx.clone();
     let (tcp_p, http_p) = (tcp.clone(), http.clone());
     b_ports.connect_clicked(move |_| {
+        let t = build_i18n(&read_conf().lang);
         run_apply(
-            &[
-                &format!("tcp_port={}", tcp_p.text()),
-                &format!("http_port={}", http_p.text()),
+            &vec![
+                format!("tcp_port={}", tcp_p.text()),
+                format!("http_port={}", http_p.text()),
             ],
             tx_p.clone(),
+            &t,
         );
     });
 
-    // Restaurar padrões: golden de fábrica (o mesmo botão da janela principal).
+    // Restaurar padrões (fábrica)
     let tx_g = tx.clone();
-    b_golden.connect_clicked(move |_| run_repair(true, tx_g.clone()));
+    b_golden.connect_clicked(move |_| {
+        let t = build_i18n(&read_conf().lang);
+        run_repair(true, tx_g.clone(), &t);
+    });
+
+    // Aplicar idioma: --set lang=X via entrypoint + restart da GUI (a GUI
+    // relê a conf no boot; bridge não é tocado).
+    let tx_l = tx.clone();
+    let lang_c = lang_combo.clone();
+    b_lang.connect_clicked(move |_| {
+        let Some(lang) = lang_c.active_id().map(|s| s.to_string()) else { return };
+        let ok = std::process::Command::new("bash")
+            .arg(entrypoint_path())
+            .arg("--set")
+            .arg(format!("lang={lang}"))
+            .stdout(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            let _ = tx_l.send(Msg::Status("[OK] idioma salvo; reiniciando GUI...".into(), true));
+            let _ = std::process::Command::new("bash")
+                .arg("-c")
+                .arg("sleep 0.5; setsid /usr/local/bin/xemonitor-gui --replace --bridge-ready >/dev/null 2>&1 &")
+                .spawn();
+            // encerra a instância atual (o novo processo toma o lugar)
+            gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(700), || {
+                std::process::exit(0);
+            });
+        } else {
+            let _ = tx_l.send(Msg::Status("[ERRO] falha ao salvar idioma".into(), false));
+        }
+    });
 
     win.present();
-}
-
-fn load_presets_from(presets: &[Preset]) -> Vec<Preset> {
-    presets.to_vec()
 }

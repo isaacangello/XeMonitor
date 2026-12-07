@@ -375,6 +375,10 @@ if [ "${#SET_KEYS[@]}" -gt 0 ]; then
                 sed -i "s|^baud=.*|baud=$val|" "$CONF"; BAUD="$val" ;;
             reader)
                 sed -i "s|^reader=.*|reader=$val|" "$CONF"; ACTIVE_READER="$val" ;;
+            lang)
+                echo "$val" | grep -qE '^[a-z_]{2,10}$' \
+                    || { echo "[ERRO] lang inválida: '$val'" >&2; exit 2; }
+                sed -i "s|^lang=.*|lang=$val|" "$CONF" ;;
             *) echo "[ERRO] --set: chave não suportada: '$key'" >&2; exit 2 ;;
         esac
     done
