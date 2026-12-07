@@ -86,8 +86,8 @@ jobs:
           # Diagnostico/auto-recuperacao (instalado como /usr/local/bin/xemonitor-diagnose).
           cp diagnose_xemonitor.sh dist/xemonitor-diagnose
           chmod +x dist/xemonitor-diagnose
-          # Ícone do app (hicolor; renomeado sem espaço p/ o tar)
-          cp "src/Barcode Scanner.png" dist/xemonitor.png || true
+          # Ícone: a GUI auto-instala em hicolor no primeiro start
+          # (install_app_icon a partir do assets/xemonitor.ico embutido).
           mkdir -p dist/openrc dist/systemd dist/scripts dist/entrypoint
           cp openrc/xemonitor-bridge dist/openrc/xemonitor-bridge
           cp systemd/xemonitor-bridge.service dist/systemd/xemonitor-bridge.service
@@ -100,7 +100,7 @@ jobs:
           cp status_xemonitor.sh dist/entrypoint/status_xemonitor.sh
           cp xemonitor-autostart dist/entrypoint/xemonitor-autostart
           chmod +x dist/entrypoint/run_xemonitor dist/entrypoint/run_xemonitor.sh dist/entrypoint/stop_xemonitor.sh dist/entrypoint/status_xemonitor.sh dist/entrypoint/xemonitor-autostart
-          tar -czf xemonitor-linux-x86_64.tar.gz -C dist xemonitor xemonitor-bridge xemonitor-gui xemonitor-uninstall xemonitor-diagnose xemonitor.png openrc systemd scripts entrypoint
+          tar -czf xemonitor-linux-x86_64.tar.gz -C dist xemonitor xemonitor-bridge xemonitor-gui xemonitor-uninstall xemonitor-diagnose openrc systemd scripts entrypoint
           sha256sum xemonitor-linux-x86_64.tar.gz | tee xemonitor-linux-x86_64.tar.gz.sha256
 
       - name: Upload Linux artifacts

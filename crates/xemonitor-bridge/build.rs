@@ -17,6 +17,26 @@ fn main() {
     println!("cargo:rustc-env=XEMONITOR_BRIDGE_VERSION={}", version);
     println!("cargo:rerun-if-changed={}", manifest.join("../../VERSION").display());
 
+    // Guarda de sincronia: Cargo.toml [workspace.package] version == VERSION.
+    let manifest_toml =
+        fs::read_to_string(manifest.join("../../Cargo.toml")).unwrap_or_default();
+    let cargo_ver = manifest_toml
+        .split("[workspace.package]")
+        .nth(1)
+        .and_then(|sec| {
+            sec.lines().find_map(|l| {
+                l.trim().strip_prefix("version = \"").map(|r| {
+                    r.trim_end_matches('"').trim_end().to_string()
+                })
+            })
+        })
+        .unwrap_or_default();
+    if !cargo_ver.is_empty() && cargo_ver != version {
+        panic!(
+            "VERSION ({version}) != Cargo.toml version ({cargo_ver}) — edite os dois juntos (fonte única: VERSION)"
+        );
+    }
+
     // Contador de build: env XM_BRIDGE_BUILD -> arquivo target/.bridge_build.
     let build = match env::var("XM_BRIDGE_BUILD") {
         Ok(b) if !b.is_empty() => b,
