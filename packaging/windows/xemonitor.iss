@@ -21,7 +21,7 @@
 #define MyAppVersion "0.0.0"
 #endif
 #define MyAppPublisher "XeMonitor"
-#define MyAppExeName "xemonitor-gui.exe"
+#define MyAppExeName "xemonitor.exe"
 
 [Setup]
 AppId={{D4B7C7E6-5E1A-4B9A-9A11-7F4E0B6D2C88}
@@ -49,13 +49,12 @@ Name: "ptbr"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Files]
-; Binarios Windows (GUI principal + cliente injetor)
-Source: "..\..\zig-out\bin\xemonitor-gui.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\..\zig-out\bin\xemonitor.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Binarios Windows: cliente Rust nativo (SendInput). A GUI Windows nativa é
+; fase 2b — hoje o deploy Windows usa o cliente (console) + bridge no WSL
+; (miniroot) e o controle via scripts/entrypoint.
+Source: "..\..\dist\xemonitor.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Setup USB CH340 (usbipd bind/attach) — usado pela tarefa XeMonitor-USB-Attach
 Source: "..\..\setup_usb.bat"; DestDir: "{app}"; Flags: ignoreversion
-; Bridge Linux (musl estatico) — compilado com `zig build bridge -Doptimize=ReleaseSafe`
-Source: "..\..\zig-out\bin\bridge"; DestDir: "{app}"; Flags: ignoreversion
 ; Init OpenRC + unit systemd
 Source: "..\..\openrc\xemonitor-bridge"; DestDir: "{app}\openrc"; Flags: ignoreversion
 Source: "..\..\systemd\xemonitor-bridge.service"; DestDir: "{app}\systemd"; Flags: ignoreversion

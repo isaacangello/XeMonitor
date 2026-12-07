@@ -21,7 +21,14 @@ use crate::logf;
 const TIOCM_DTR: libc::c_int = 0x002;
 const TIOCM_RTS: libc::c_int = 0x004;
 const TIOCM_CTS: libc::c_int = 0x020;
+// libc::ioctl: glibc pede request c_ulong; musl c_int (mesmo valor 0x541x).
+#[cfg(target_env = "musl")]
+const TIOCMGET: libc::c_int = 0x5415;
+#[cfg(target_env = "musl")]
+const TIOCMBIS: libc::c_int = 0x5416; // set bits — NÃO usar 0x5417 (TIOCMBIC)
+#[cfg(not(target_env = "musl"))]
 const TIOCMGET: libc::c_ulong = 0x5415;
+#[cfg(not(target_env = "musl"))]
 const TIOCMBIS: libc::c_ulong = 0x5416; // set bits — NÃO usar 0x5417 (TIOCMBIC)
 
 const CODE_MAX: usize = 256;
@@ -174,8 +181,17 @@ fn configure(fd: RawFd, baud: u32, path: &str, require_modem_lines: bool) -> Res
                 const BOTHER: libc::tcflag_t = 0o010000;
                 t.c_cflag &= !(CBAUD | CBAUDEX);
                 t.c_cflag |= BOTHER;
-                t.c_ispeed = baud;
-                t.c_ospeed = baud;
+                // musl nomeia os campos com duplo underscore
+                #[cfg(target_env = "musl")]
+                {
+                    t.__c_ispeed = baud;
+                    t.__c_ospeed = baud;
+                }
+                #[cfg(not(target_env = "musl"))]
+                {
+                    t.c_ispeed = baud;
+                    t.c_ospeed = baud;
+                }
             }
         }
 

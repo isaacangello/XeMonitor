@@ -912,6 +912,7 @@ name = "xemonitor"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "windows-sys 0.59.0",
  "xemonitor-core",
 ]
 

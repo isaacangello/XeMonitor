@@ -80,6 +80,80 @@ fn fallback_command(_env: &Environment, _text: &[u8]) -> Result<(), String> {
     Err("UnsupportedPlatform".to_string())
 }
 
+// ---------------------------------------------------------------- Windows
+
+/// SendInput nativo (Win32) — porta de `src/main.zig` struct `w` (fase 2).
+/// `INPUT` tem 40 bytes no x64 (union com MOUSEINPUT de 32 bytes); `cbSize`
+/// incorreto faz SendInput retornar 0. Texto = KEYEVENTF_UNICODE down/up por
+/// unidade UTF-16; Enter = VK_RETURN down/up; TUDO em um único batch
+/// (paridade com o design Zig). UIPI: retorna 0 eventos se o processo for
+/// elevado e o alvo de integridade maior (KNOWN_ISSUES #6/#7).
+#[cfg(windows)]
+mod win {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+        VK_RETURN,
+    };
+
+    fn key_event(wvk: u16, wscan: u16, dwflags: u32) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: wvk,
+                    wScan: wscan,
+                    dwFlags: dwflags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    /// Converte o payload para UTF-16 e monta o batch (down+up por unidade).
+    fn build_batch(text: &[u8], with_enter: bool) -> Vec<INPUT> {
+        let s = String::from_utf8_lossy(text);
+        let mut out = Vec::with_capacity(s.encode_utf16().count() * 2 + 2);
+        for u in s.encode_utf16() {
+            out.push(key_event(0, u, KEYEVENTF_UNICODE));
+            out.push(key_event(0, u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+        }
+        if with_enter {
+            out.push(key_event(VK_RETURN, 0, 0));
+            out.push(key_event(VK_RETURN, 0, KEYEVENTF_KEYUP));
+        }
+        out
+    }
+
+    fn send_batch(inputs: Vec<INPUT>) -> Result<(), String> {
+        if inputs.is_empty() {
+            return Ok(());
+        }
+        let n = unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            )
+        };
+        if n as usize != inputs.len() {
+            return Err(format!(
+                "SendInput aceitou {n}/{} eventos (UIPI/permissões?)",
+                inputs.len()
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn type_text(text: &[u8]) -> Result<(), String> {
+        send_batch(build_batch(text, false))
+    }
+
+    pub fn press_enter() -> Result<(), String> {
+        send_batch(build_batch(&[], true))
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn fallback_enter(env: &Environment) -> Result<(), String> {
     if env.is_wayland {
@@ -104,10 +178,17 @@ pub fn simulate_keyboard_input(text: &[u8], injector: Injector, env: &Environmen
     }
     match injector {
         Injector::None => Ok(()),
-        Injector::WindowsSendInput | Injector::WindowsPowershell => {
-            // Fase 2: SendInput com KEYEVENTF_UNICODE (INPUT 40 bytes no x64).
-            Err("UnsupportedPlatform".to_string())
+        Injector::WindowsSendInput => {
+            #[cfg(windows)]
+            {
+                win::type_text(text)
+            }
+            #[cfg(not(windows))]
+            {
+                Err("UnsupportedPlatform".to_string())
+            }
         }
+        Injector::WindowsPowershell => Err("UnsupportedPlatform".to_string()),
         Injector::LinuxUinput => {
             #[cfg(target_os = "linux")]
             {
@@ -137,9 +218,17 @@ pub fn simulate_keyboard_input(text: &[u8], injector: Injector, env: &Environmen
 pub fn simulate_enter(injector: Injector, env: &Environment) -> Result<(), String> {
     match injector {
         Injector::None => Ok(()),
-        Injector::WindowsSendInput | Injector::WindowsPowershell => {
-            Err("UnsupportedPlatform".to_string())
+        Injector::WindowsSendInput => {
+            #[cfg(windows)]
+            {
+                win::press_enter()
+            }
+            #[cfg(not(windows))]
+            {
+                Err("UnsupportedPlatform".to_string())
+            }
         }
+        Injector::WindowsPowershell => Err("UnsupportedPlatform".to_string()),
         Injector::LinuxUinput => {
             #[cfg(target_os = "linux")]
             {

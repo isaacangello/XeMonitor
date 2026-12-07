@@ -108,13 +108,21 @@ jobs:
             xemonitor-linux-x86_64.tar.gz.sha256
 
   build-windows:
-    name: Build Installer (Windows deploy via WSL/miniroot)
-    # O cliente Windows nativo (SendInput em Rust) é a fase 2 da migração.
-    # O instalador atual empacota o miniroot commitado + scripts.
+    name: Build cliente Windows nativo (SendInput) + Installer
     runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Build cliente Windows (Rust, msvc nativo do runner)
+        run: cargo build --release -p xemonitor --target x86_64-pc-windows-msvc
+        shell: pwsh
+
+      - name: Stage dist
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\x86_64-pc-windows-msvc\release\xemonitor.exe dist\xemonitor.exe
+        shell: pwsh
 
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress

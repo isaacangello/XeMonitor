@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use inject::{Environment, Injector};
 use xemonitor_core::paths;
+#[cfg(unix)]
 use xemonitor_core::serial::{self, SerialError};
 use xemonitor_core::{logf, logx};
 
@@ -145,6 +146,7 @@ fn parse_cli_options(args: &[String]) -> Result<CliOptions, CliError> {
 
 // ---------------------------------------------------------------- PID / instância
 
+#[cfg(unix)]
 fn pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -160,6 +162,7 @@ fn write_client_pid_file() {
     }
 }
 
+#[cfg(unix)]
 fn linux_instance_running() -> bool {
     let Ok(data) = std::fs::read_to_string(paths::config_dir().join(paths::CLIENT_PID_FILE)) else {
         return false;
@@ -225,7 +228,9 @@ impl Drop for TrayIcon {
 }
 
 // ---------------------------------------------------------------- Seleção de porta
+// (unix/termios; no Windows o fluxo é --tcp via bridge WSL ou --stdin)
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PortSource {
     Cli,
@@ -234,6 +239,7 @@ enum PortSource {
     Default,
 }
 
+#[cfg(unix)]
 impl PortSource {
     fn label(self) -> &'static str {
         match self {
@@ -245,11 +251,13 @@ impl PortSource {
     }
 }
 
+#[cfg(unix)]
 struct PortChoice {
     name: String,
     source: PortSource,
 }
 
+#[cfg(unix)]
 fn resolve_port_choice(cli_port: Option<&str>) -> PortChoice {
     if let Some(port) = cli_port {
         return PortChoice { name: port.to_string(), source: PortSource::Cli };
@@ -463,6 +471,7 @@ fn addr_port(addr: &str) -> &str {
     }
 }
 
+#[cfg(unix)]
 fn run_serial_mode(baud_rate: u32, cli_port: Option<&str>, injector: Injector, env: &Environment) -> u8 {
     let mut did_report_missing_port = false;
     let mut last_selected: Option<(String, PortSource)> = None;
@@ -554,7 +563,10 @@ fn main() {
         }
     };
 
-    let baud_rate: u32 = match std::env::var("XEMONITOR_BAUD") {
+    #[allow(unused_mut, unused_assignments)]
+    let mut baud_rate: u32 = 115_200;
+    #[cfg(unix)]
+    let baud_rate = match std::env::var("XEMONITOR_BAUD") {
         Ok(v) => v.parse().unwrap_or_else(|_| {
             logf!("[warn] invalid XEMONITOR_BAUD='{}', using default 115200.\n", v);
             115_200
@@ -585,8 +597,12 @@ fn main() {
         }
         #[cfg(windows)]
         {
-            // Fase 2: taskkill /F /IM xemonitor.exe + tray PID.
-            logf!("[info] killing xemonitor.exe...\n");
+            let _ = std::process::Command::new("taskkill")
+                .args(["/F", "/IM", "xemonitor.exe"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            logf!("[info] xemonitor.exe encerrado (taskkill)\n");
         }
         return;
     }
@@ -595,6 +611,7 @@ fn main() {
     if cfg!(windows) {
         // Fase 2: mutex Global\XeMonitor.
     } else if cfg!(target_os = "linux") {
+        #[cfg(target_os = "linux")]
         if linux_instance_running() {
             logf!(
                 "[error] another instance of xemonitor is already running (see {}).\n",
@@ -605,7 +622,9 @@ fn main() {
         write_client_pid_file();
     }
 
-    logf!("serial baud rate={}\n", baud_rate);
+    if cfg!(unix) {
+        logf!("serial baud rate={}\n", baud_rate);
+    }
     if cfg!(windows) && cli.use_winapi {
         logf!("serial backend=winapi (native)\n");
     } else if cfg!(windows) {
@@ -632,8 +651,20 @@ fn main() {
         run_stdin_mode(injector, &env)
     } else if let Some(addr) = &cli.tcp_addr {
         run_tcp_mode(addr, injector, &env)
+    } else if cfg!(unix) {
+        #[cfg(unix)]
+        {
+            run_serial_mode(baud_rate, cli.port_override.as_deref(), injector, &env)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (baud_rate, cli.port_override);
+            logf!("[error] serial direta não suportada nesta plataforma; use --tcp.\n");
+            2
+        }
     } else {
-        run_serial_mode(baud_rate, cli.port_override.as_deref(), injector, &env)
+        logf!("[error] no Windows use --tcp <host:porta> (bridge WSL) ou --stdin.\n");
+        2
     };
 
     if matches!(injector, Injector::LinuxUinput) {

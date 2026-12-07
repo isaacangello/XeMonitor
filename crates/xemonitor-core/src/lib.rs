@@ -6,5 +6,6 @@
 
 pub mod logx;
 pub mod paths;
+#[cfg(unix)]
 pub mod serial;
 pub mod timefmt;
