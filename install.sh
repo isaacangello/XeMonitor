@@ -790,6 +790,18 @@ EOF
         sudo_run chown -R "$REAL_USER" "$AUTOSTART_DIR" 2>/dev/null || true
         log "autostart instalado ($AUTOSTART_DIR/xemonitor.desktop)."
 
+        # LINGER — a unit de usuário do bridge sobe no BOOT (antes do login);
+        # a GUI entra pelo autostart do DE no login. Sem isso, o bridge só
+        # nasce com a sessão (KNOWN_ISSUES #38: leitor mudo pós-reboot
+        # quando nada reasserta DTR/RTS na janela de boot).
+        if command -v loginctl >/dev/null 2>&1; then
+            if sudo_run loginctl enable-linger "$REAL_USER" 2>/dev/null; then
+                log "linger habilitado p/ $REAL_USER (bridge sobe no boot)."
+            else
+                log "AVISO: enable-linger falhou; o bridge sobe só no login."
+            fi
+        fi
+
         # Config central
         CFG_DIR_USER="$USER_XDG_CONFIG/xemonitor"
         sudo_run mkdir -p "$CFG_DIR_USER"
