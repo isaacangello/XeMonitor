@@ -39,6 +39,10 @@ jobs:
         run: |
           bash install.sh --check-only
           bash -n run_xemonitor run_xemonitor.sh xemonitor-autostart stop_xemonitor.sh status_xemonitor.sh
+          # O systemd-analyze verify resolve o ExecStart absoluto da unit GUI
+          # (/usr/local/bin/xemonitor-autostart) — no runner não existe; stub
+          # executável para validar a SINTAXE das units.
+          sudo install -m 0755 /bin/true /usr/local/bin/xemonitor-autostart
           systemd-analyze verify systemd/xemonitor-bridge.service systemd/xemonitor-gui.service
 
       # O miniroot do deploy Windows/WSL é commitado em
