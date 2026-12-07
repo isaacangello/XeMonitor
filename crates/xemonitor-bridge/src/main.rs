@@ -240,6 +240,38 @@ fn parse_ipv4(host: &str, port: u16) -> std::io::Result<libc::sockaddr_in> {
     Ok(addr)
 }
 
+/// Poll do fd do peer: detecta fechamento (POLLHUP/EOF) mesmo quando nada
+/// é escrito — sem isso, conexões idle vazam socket+thread até EMFILE
+/// (KNOWN_ISSUES #39: o probe de status da GUI conecta/fecha a cada 2s).
+/// Retorna false quando a conexão acabou.
+fn peer_alive(fd: std::os::fd::RawFd, timeout_ms: i32, stream: Option<&mut TcpStream>) -> bool {
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN | libc::POLLHUP | libc::POLLERR,
+        revents: 0,
+    };
+    let r = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+    if r <= 0 {
+        return true; // timeout/interrompido: segue vivo
+    }
+    if (pfd.revents & (libc::POLLHUP | libc::POLLERR)) != 0 {
+        return false;
+    }
+    if (pfd.revents & libc::POLLIN) != 0 {
+        // o peer não envia nada neste protocolo; 0 bytes/erro = fechou
+        if let Some(s) = stream {
+            let mut b = [0u8; 1];
+            match s.read(&mut b) {
+                Ok(0) | Err(_) => return false,
+                Ok(_) => {}
+            }
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
 fn handle_tcp_connection(mut stream: TcpStream, state: Arc<SharedState>) {
     let mut last_seq = state.current_seq();
     loop {
@@ -248,7 +280,9 @@ fn handle_tcp_connection(mut stream: TcpStream, state: Arc<SharedState>) {
                 break;
             }
         }
-        std::thread::sleep(Duration::from_millis(20));
+        if !peer_alive(stream.as_raw_fd(), 20, Some(&mut stream)) {
+            break;
+        }
     }
 }
 
@@ -318,6 +352,22 @@ fn stdio_source_task(fake_scan_ms: Option<u64>, device: String, baud: u32, tx: s
                     }
                 };
                 loop {
+                    // Poll antes do read: hangup do tty (device re-enumerou,
+                    // KNOWN_ISSUES #38/#39) não retorna erro no read —
+                    // POLLHUP garante o reopen em vez de loop cego em n==0.
+                    let mut pfd = libc::pollfd {
+                        fd: port.as_raw_fd(),
+                        events: libc::POLLIN | libc::POLLHUP | libc::POLLERR,
+                        revents: 0,
+                    };
+                    let r = unsafe { libc::poll(&mut pfd, 1, 100) };
+                    if r > 0 && (pfd.revents & (libc::POLLHUP | libc::POLLERR)) != 0 {
+                        logf!("[bridge] serial device hangup, reopening...\n");
+                        break;
+                    }
+                    if r == 0 {
+                        continue; // sem dados (idle normal)
+                    }
                     let n = unsafe {
                         libc::read(port.as_raw_fd(), chunk.as_mut_ptr() as *mut libc::c_void, chunk.len())
                     };
@@ -326,7 +376,6 @@ fn stdio_source_task(fake_scan_ms: Option<u64>, device: String, baud: u32, tx: s
                         break;
                     }
                     if n == 0 {
-                        // VTIME expirou sem dados (paridade com o leitor TCP).
                         continue;
                     }
                     let mut lines: Vec<Vec<u8>> = Vec::new();
@@ -429,7 +478,10 @@ fn handle_sse(mut stream: TcpStream, state: Arc<SharedState>) {
                 break;
             }
         }
-        std::thread::sleep(Duration::from_millis(50));
+        // Poll: cliente SSE fechou → encerra (vazava fd+thread sem isso).
+        if !peer_alive(stream.as_raw_fd(), 50, Some(&mut stream)) {
+            break;
+        }
     }
 }
 

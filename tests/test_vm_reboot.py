@@ -106,7 +106,7 @@ def main() -> None:
         if not shutil.which(tool):
             raise SystemExit(f"dependência ausente: {tool}")
     # XEMONITOR_TEST_BIN_DIR permite testar binários alternativos (ex.: build
-    # Rust em target/release); default: zig-out/bin.
+    # Rust em target/release); default: target/release.
     bin_root = pathlib.Path(os.environ.get("XEMONITOR_TEST_BIN_DIR", ROOT / "zig-out/bin"))
     client_bin = bin_root / "xemonitor"
     bridge_bin = bin_root / "bridge"
@@ -114,7 +114,7 @@ def main() -> None:
         bridge_bin = bin_root / "xemonitor-bridge"
     for binary in (client_bin, bridge_bin):
         if not binary.exists():
-            raise SystemExit("Compile antes: zig build (ou cargo build --release)")
+            raise SystemExit("Compile antes: cargo build --release")
 
     CACHE.mkdir(parents=True, exist_ok=True)
     base = args.image or CACHE / "debian-12-genericcloud-amd64.qcow2"

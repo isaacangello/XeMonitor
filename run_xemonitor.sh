@@ -41,6 +41,7 @@ REPAIR=0
 FACTORY=0
 BAUD=115200
 ACTIVE_READER=""
+LANG_SEL=""
 SET_KEYS=()
 
 load_conf() {
@@ -56,6 +57,7 @@ load_conf() {
             http_port) HTTP_PORT="$value" ;;
             baud) BAUD="$value" ;;
             reader) ACTIVE_READER="$value" ;;
+            lang) LANG_SEL="$value" ;;
             auto_enable) [ "$value" = "false" ] && AUTO_ENABLE=0 ;;
             fake_scan_ms) FAKE_SCAN="$value" ;;
         esac
@@ -156,6 +158,16 @@ fi
 exec 9>"$CFG_DIR/.start.lock"
 if command -v flock >/dev/null 2>&1; then flock -x 9; fi
 
+set_conf_key() {
+    # update-or-append (sed so-replace falha silenciosamente em chave nova)
+    local key="$1" val="$2"
+    if grep -q "^${key}=" "$CONF" 2>/dev/null; then
+        sed -i "s|^${key}=.*|${key}=${val}|" "$CONF"
+    else
+        printf '%s=%s\n' "$key" "$val" >> "$CONF"
+    fi
+}
+
 save_config() {
     cat > "$CONF" <<EOF
 tcp_host=$TCP_HOST
@@ -164,6 +176,7 @@ http_port=$HTTP_PORT
 server_mode=$SERVER_MODE
 baud=$BAUD
 reader=$ACTIVE_READER
+lang=$LANG_SEL
 source_mode=$SOURCE_MODE
 serial_device=$DETECTED_DEVICE
 bridge_path=$BIN_DIR/xemonitor-bridge
@@ -364,21 +377,21 @@ if [ "${#SET_KEYS[@]}" -gt 0 ]; then
             tcp_port|http_port)
                 echo "$val" | grep -qE '^[0-9]+$' && [ "$val" -ge 1 ] && [ "$val" -le 65535 ] \
                     || { echo "[ERRO] $key inválida: '$val'" >&2; exit 2; }
-                if [ "$key" = "tcp_port" ]; then sed -i "s|^tcp_port=.*|tcp_port=$val|" "$CONF"; PORT="$val"
-                else sed -i "s|^http_port=.*|http_port=$val|" "$CONF"; HTTP_PORT="$val"; fi ;;
+                if [ "$key" = "tcp_port" ]; then set_conf_key tcp_port "$val"; PORT="$val"
+                else set_conf_key http_port "$val"; HTTP_PORT="$val"; fi ;;
             serial_device)
                 case "$val" in /dev/*) ;; *) echo "[ERRO] device deve ser caminho /dev/*: '$val'" >&2; exit 2 ;; esac
-                sed -i "s|^serial_device=.*|serial_device=$val|" "$CONF"; DETECTED_DEVICE="$val"; DEVICE_EXPLICIT=1 ;;
+                set_conf_key serial_device "$val"; DETECTED_DEVICE="$val"; DEVICE_EXPLICIT=1 ;;
             baud)
                 echo "$val" | grep -qE '^[0-9]+$' && [ "$val" -ge 50 ] && [ "$val" -le 4000000 ] \
                     || { echo "[ERRO] baud inválido: '$val'" >&2; exit 2; }
-                sed -i "s|^baud=.*|baud=$val|" "$CONF"; BAUD="$val" ;;
+                set_conf_key baud "$val"; BAUD="$val" ;;
             reader)
-                sed -i "s|^reader=.*|reader=$val|" "$CONF"; ACTIVE_READER="$val" ;;
+                set_conf_key reader "$val"; ACTIVE_READER="$val" ;;
             lang)
                 echo "$val" | grep -qE '^[a-z_]{2,10}$' \
                     || { echo "[ERRO] lang inválida: '$val'" >&2; exit 2; }
-                sed -i "s|^lang=.*|lang=$val|" "$CONF" ;;
+                set_conf_key lang "$val"; LANG_SEL="$val" ;;
             *) echo "[ERRO] --set: chave não suportada: '$key'" >&2; exit 2 ;;
         esac
     done

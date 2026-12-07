@@ -62,6 +62,18 @@
   Leitores (`--set lang=` via entrypoint, reinicia a GUI); novos idiomas:
   criar `~/.config/xemonitor/langs/<id>.ini` com `# name: <Nome>` + chaves
   (faltantes caem no fallback embutido pt_br/us).
+- **RUNTIME 100% RUST (v0.8.17)** — código Zig eliminado do repositório
+  (`src/*.zig`, `build.zig`, `build.zig.zon`, `src/bridge.py`, scripts de
+  miniroot dependentes de Zig); cliente + bridge + GUI instalados a partir
+  de `target/release` (Makefile/release.yml reescritos para Cargo). O
+  miniroot WSL continua com o tarball commitado até o port musl do bridge.
+- **Fix: vazamento de fd/thread no bridge (EMFILE)** — conexões ociosas
+  nunca escreviam, então o handler nunca percebia o fechamento do peer
+  (o probe de status da GUI gerava 1800 conexões/hora → 1024 fds →
+  `accept error` em ~35min). Agora `poll()` detecta POLLHUP/EOF no TCP,
+  no SSE e hangup do tty no reader serial (reopen no re-enumerate
+  ttyUSB0→ttyUSB1). `--set` usa update-**ou**-append (`set_conf_key`) —
+  chave nova na conf não falha mais em silêncio. (KNOWN_ISSUES #39)
 
 ### Fixed
 

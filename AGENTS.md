@@ -12,13 +12,13 @@
   método "acesso direto ao miniroot" (padrão futuro no deploy Windows/WSL)
 - **DTR/RTS obrigatórios**: o Honeywell 1900 em modo serial só transmite com
   **DTR+RTS ativos**. O bridge aciona ambos com `ioctl(TIOCMBIS)`
-  (`TIOCM_DTR | TIOCM_RTS`) após o `tcsetattr` em `src/bridge.zig`
+  (`TIOCM_DTR | TIOCM_RTS`) após o `tcsetattr` em `crates/xemonitor-bridge/src/main.rs`
   (`configureSerial`). Sem isso, a leitura crua em `/dev/ttyUSB0` fica em
   **zero bytes** (sintoma visto em 2026-08-15). Não remover essa chamada.
   Nota: via vhci_hcd (USB/IP), `TIOCMGET` pode retornar `status=0x20`
   (apenas CTS) mesmo com DTR/RTS funcionais — é cosmético (ver KNOWN_ISSUES #5b).
 - Driver CH340 no Windows **quebrado** (erro 31 / AccessDenied) → o fluxo ativo usa **TCP bridge via WSL2**:
-  - **WSL2** lê `/dev/ttyUSB0` e serve via TCP na porta **9000** (`zig-out/bin/bridge`) — hoje **Alpine/OpenRC/musl** (padrão; Arch/systemd mantido como fallback legacy)
+  - **WSL2** lê `/dev/ttyUSB0` e serve via TCP na porta **9000** (bridge Rust em `/usr/local/bin`) — hoje **Alpine/OpenRC/musl** (padrão; Arch/systemd mantido como fallback legacy)
   - **Windows** conecta com `xemonitor.exe --tcp 127.0.0.1:9000` e injeta via `SendInput` (Win32, nativo, sem PowerShell/clipboard)
   - O **`xemonitor-gui.exe` é o app principal no Windows** (janela + bandeja); ele lê `%APPDATA%\xemonitor\xemonitor-gui.conf` e, com `server_mode=wsl` + `auto_start`, controla o bridge (via `bridge_ctl.bat`) e sobe o cliente automaticamente.
 
@@ -29,31 +29,22 @@
 
 ## Injeção de teclado (Windows)
 - Padrão: `.windows_sendinput` — `SendInput` com `KEYEVENTF_UNICODE` (texto) e `VK_RETURN` (Enter), em um único batch.
-- Estruturas ABI em `src/main.zig` (struct `w`): `INPUT` tem **40 bytes no x64** (o union interno usa MOUSEINPUT de 32 bytes) — `cbSize` incorreto faz `SendInput` retornar 0. Diagnóstico via `GetLastError()` em `w.last_sendinput_error`.
+- Fase 2 pendente: cliente Windows nativo (SendInput em Rust; `INPUT` tem **40 bytes no x64** — o union interno usa MOUSEINPUT de 32 bytes; `cbSize` errado faz `SendInput` retornar 0).
 - UIPI: `SendInput` de Médio→Médio funciona; retorna 0 (bloqueado) se o alvo for de integridade maior. xemonitor e editor devem rodar **não elevados**.
 - Fallback legado `.windows_powershell` (SendKeys + clipboard) ainda existe no enum, mas não é selecionado.
 
 ## Estrutura
 ```
-Cargo.toml            → workspace Rust (migração em curso; deps: só libc)
+Cargo.toml            → workspace Rust (RUNTIME 100% RUST desde v0.8.17; deps: libc + gtk4 + ksni)
 crates/xemonitor-core/ → shared: paths, logger datado, serial (termios+DTR/RTS)
 crates/xemonitor/      → cliente Rust (serial/TCP/stdin + injeção uinput/ydotool/xdotool)
-crates/xemonitor-bridge/ → bridge Rust (TCP raw + HTTP/SSE + fake scan)
-crates/xemonitor-gui/   → GUI Rust (GTK4/gtk4-rs) — substitui src/gui.zig (SDL3+dvui, instável; decisão 2026-12-05: usuário pediu Qt/GTK, escolhido GTK4)
-src/main.zig          → app principal (serial/TCP/stdin + injeção de teclado)
-src/bridge.zig        → bridge Linux/WSL2 (TCP raw porta 9000 e HTTP -s porta 8080)
-src/gui.zig           → GUI legada (SDL3 + dvui): em descontinuação — port GTK4 em crates/xemonitor-gui
-src/tray.zig          → bandeja (SNI/D-Bus no Linux; nativa Win32 no Windows)
-src/paths.zig         → diretório central de config/log (Linux ~/.config, Windows %APPDATA%)
-src/uinput.zig        → injetor Linux nativo /dev/uinput (padrão; fallback ydotool/xdotool)
-src/icon.zig          → ícone procedural da bandeja (barcode 24x24)
-src/i18n.zig          → i18n: tabelas us/pt_br + t(comptime key) + formatInto ({s}/{d})
-src/bridge.py         → bridge Python legado (stdlib-only, alternativa)
-src/index.html        → página embutida do modo HTTP do bridge
+crates/xemonitor-bridge/ → bridge Rust (TCP raw + HTTP/SSE + fake scan + --stdio; poll anti-vazamento #39)
+crates/xemonitor-gui/   → GUI Rust GTK4 (gtk4-rs): tema dark-amber, i18n extensível (langs/*.ini), bandeja ksni, repair/presets/portas
+(src/*.zig, build.zig, build.zig.zon, bridge.py REMOVIDOS em v0.8.17 —
+ código Zig/legado eliminado; o miniroot WSL ainda usa o tarball commitado
+ até o port musl do bridge Rust)
 assets/xemonitor.desktop → desktop entry (ícone da janela/menu; Wayland usa Icon=xemonitor)
 diagnose_xemonitor.sh → diagnóstico/auto-recuperação do host Linux (--check, --fix, --test-serial)
-build.zig             → build script (exe + bridge + gui + testes)
-build.zig.zon         → dependências (Zig 0.16.0, serial + dvui)
 tests/test_entrypoint.sh → integração systemd-user/TCP/fake-scan/idempotência (unit temporária)
 tests/test_serial_direct.py → serial direta via PTY, sem injeção física (--inject none)
 tests/test_vm_reboot.py → VM Debian descartável: user/system, exclusão mútua e 2 reboots reais
@@ -95,23 +86,23 @@ CHANGELOG.md          → changelog
 - Moram lá: logs **datados** `xemonitor-YYYY-MM-DD.log` (append; o `logPrint` verifica
   o dia a cada escrita e abre um novo arquivo na virada do dia), `xemonitor.pid`,
   `xemonitor-gui.pid`, `xemonitor_tray.pid`, `xemonitor-gui.conf`.
-- Implementação única em `src/paths.zig` (`openConfigDir`, `joinPath`, `datedLogName`).
+- Implementação única em `crates/xemonitor-core/src/paths.rs` (+ logger `logx.rs`).
   Não reintroduzir arquivos soltos no cwd do usuário.
 
 ## Versionamento (fonte única: arquivo VERSION)
 - **`VERSION` (raiz) é a fonte única** da versão (uma linha, ex. `0.8.1`).
   Todos os binários (bridge/exe/gui) e o instalador derivam a versão dele.
   Bumpar = editar **`VERSION` + `assets/xemonitor.rc`** (metadados do PE).
-- `build.zig` (`resolveVersion`) lê o `VERSION` e injeta via `addOptions`
-  (`build_options.version`) em **bridge, exe e gui**. NUNCA bumpar versão
+- `build.rs` de cada crate Rust lê o `VERSION` e injeta via `rustc-env`
+  (`XEMONITOR_VERSION`/`XEMONITOR_BRIDGE_VERSION`). NUNCA bumpar versão
   editando binários/iss/bat/CI — são derivados.
 - `xemonitor --version` / título da janela do GUI mostram a versão.
 - Instalador: `xemonitor.iss` recebe a versão via `ISCC /DMyAppVersion=<ver>`
   (o ISPP **não** expande `#include` de texto puro — NÃO use `#include` p/
   isso). Helper local: `packaging\windows\build_installer.bat` lê `VERSION`
   e chama o ISCC. CI: `release.yml` usa `$(cat VERSION)` / `Get-Content VERSION`.
-- `build.zig.zon` `.version`/`.bridge_version` devem estar em **sincronia**
-  com `VERSION` (CI check opcional valida). Ver `docs/bridge-versioning.md`.
+- `Cargo.toml` (workspace) usa placeholder `0.0.0` — a versão real vem do
+  `VERSION` via `build.rs`. Ver `docs/bridge-versioning.md`.
 
 ## Roadmap (visão geral)
 1. ✅ **xemonitor como teclado nos dois SO** — Windows: `SendInput` (validado com **scan físico real** no v0.5.0 — ver fix DTR/RTS abaixo); Linux: uinput/ydotool (validado no CachyOS).
@@ -124,12 +115,11 @@ CHANGELOG.md          → changelog
 ## Comandos
 ```cmd
 :: Compilar tudo (exe Windows + bridge Linux) e rodar testes
-zig build
-zig build test
+cargo build --release
+cargo test
+make test-rust               :: entrypoint + serial PTY + stdio (target/release)
 
-:: Bridge (compila o binário Linux para WSL2)
-zig build bridge
-zig build test-bridge       :: testes do bridge (Linux-only; roda no WSL)
+:: Bridge Rust (instalado em /usr/local/bin pelo make install)
 make test-integration       :: serial PTY + TCP/systemd-user isolado (sem hardware)
 make test-vm                :: reboot real user/system em VM (QEMU/KVM, baixa Debian cloud)
 make rust                   :: cargo build --release (bridge + cliente Rust)
@@ -185,8 +175,8 @@ wsl -d Alpine -u root systemctl status docker
 - Git remote: `git@github.com:isaacangello/XeMonitor.git` (SSH)
 
 ### CI/CD (GitHub Actions)
-- **build-linux**: `ubuntu-22.04` → Zig 0.16.0 → `zig build` (musl ReleaseSafe) + `zig build bridge` + `zig build gui` (glibc) → `xemonitor-linux-x86_64.tar.gz` + sha256
-- **build-windows**: `windows-latest` → Zig 0.16.0 + Chocolatey Inno Setup → `zig build` (Windows) + `ISCC.exe` → `XeMonitor-*-setup.exe`
+- **build-linux**: `ubuntu-22.04` → Rust stable → `cargo build --release` (cliente + bridge + GUI GTK4) → `xemonitor-linux-x86_64.tar.gz` + sha256
+- **build-windows**: `windows-latest` → Inno Setup + miniroot commitado → `XeMonitor-*-setup.exe` (cliente Windows nativo em Rust = fase 2)
 - **release**: `needs: [build-linux, build-windows]` → `ubuntu-22.04` → baixa artifacts → `softprops/action-gh-release@v2` → publica release com ambos artefatos
 
 ## Convenções / avisos

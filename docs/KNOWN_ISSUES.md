@@ -548,3 +548,27 @@ necessária. Se um sintoma reaparecer, consulte primeiro esta lista.
 - **Refs**: sessão 2026-12-05/06 (`/tmp/opencode/direct_test.log` —
   golden recipe; `bridge_strace7.log` — bridge lendo limpo após assert
   fresco).
+
+## 39. Bridge — vazamento de fd/thread em conexões TCP/SSE ociosas (EMFILE)
+- **Sintoma**: após ~30min de GUI aberta, o bridge para de aceitar clientes
+  (`[bridge] accept error` em spam no journal), o cliente entra em loop
+  `TCP read failed: error.EndOfStream` a cada 2s e NENHUM scan chega.
+  `ls /proc/<bridge>/fd | wc -l` = 1024/1024 e ~1021 threads. Cliques em
+  Reparar "resolvem" por ~30min (fds zerados) e volta a morrer.
+- **Causa raiz**: o handler por conexão (`handleTcpConnection` Zig /
+  `handle_tcp_connection` Rust) só sai da thread em **erro de escrita** —
+  e uma conexão ociosa **nunca escreve**. O probe de status da GUI
+  conectava/fechava TCP 9000 a cada 2s → cada probe deixava socket+thread
+  presos para sempre (1800/hora). O handler SSE (`handle_sse`) tem o
+  mesmo defeito com as reconexões da GUI.
+- **Fix (v0.8.17, bridge Rust)**: `poll()` de 20/50ms no fd do peer antes
+  de cada iteração — POLLHUP/POLLERR ou EOF (read==0) encerra a thread e
+  libera o fd. Mesmo padrão no reader serial: `poll(100ms)` com POLLHUP →
+  reopen (o hangup do tty não retorna erro no `read`, caso ttyUSB0→ttyUSB1
+  do reboot 2026-12-07). GUI: o probe de status cru da porta 9000 foi
+  removido (fica só o /health HTTP, que o bridge atende e fecha).
+- **Anti-regra**: TODO handler de conexão longa precisa detectar fechamento
+  do peer independente de escrever; teste de regressão: GUI aberta 1h+
+  com `ls /proc/<bridge>/fd | wc -l` estável (≈8, não 1024).
+- **Refs**: journal 2026-12-07 (5724 accept errors, 1021 threads);
+  diagnóstico na sessão 2026-12-07.

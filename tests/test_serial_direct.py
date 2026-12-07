@@ -9,11 +9,11 @@ import time
 
 root = pathlib.Path(__file__).resolve().parent.parent
 # XEMONITOR_TEST_BIN_DIR permite testar binários alternativos (ex.: build Rust
-# em target/release); default: zig-out/bin.
-bin_root = pathlib.Path(os.environ.get("XEMONITOR_TEST_BIN_DIR", root / "zig-out/bin"))
+# em target/release); default: target/release.
+bin_root = pathlib.Path(os.environ.get("XEMONITOR_TEST_BIN_DIR", root / "target/release"))
 client_bin = bin_root / "xemonitor"
 if not client_bin.exists():
-    raise SystemExit("Compile antes: zig build (ou cargo build --release)")
+    raise SystemExit("Compile antes: cargo build --release")
 
 with tempfile.TemporaryDirectory(prefix="xemonitor-serial.", dir="/tmp/opencode") as tmp:
     tmp_path = pathlib.Path(tmp)

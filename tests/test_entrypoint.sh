@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Integração sem hardware: entrypoint -> systemd-user temporário -> TCP -> cliente.
 # XEMONITOR_TEST_BIN_DIR permite testar binários alternativos (ex.: build Rust
-# em target/release); default: zig-out/bin.
+# em target/release); default: target/release.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BIN_ROOT="${XEMONITOR_TEST_BIN_DIR:-$ROOT/zig-out/bin}"
+BIN_ROOT="${XEMONITOR_TEST_BIN_DIR:-$ROOT/target/release}"
 BRIDGE_SRC="$BIN_ROOT/bridge"
 [ -x "$BRIDGE_SRC" ] || BRIDGE_SRC="$BIN_ROOT/xemonitor-bridge"
 for b in "$BIN_ROOT/xemonitor" "$BRIDGE_SRC"; do
-    [ -x "$b" ] || { echo "Compile antes: zig build && zig build bridge (ou cargo build --release)" >&2; exit 1; }
+    [ -x "$b" ] || { echo "Compile antes: cargo build --release" >&2; exit 1; }
 done
 command -v python3 >/dev/null
 systemctl --user show-environment >/dev/null 2>&1 || {

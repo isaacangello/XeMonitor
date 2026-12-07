@@ -10,44 +10,30 @@ permissions:
 
 jobs:
   build-linux:
-    name: Build Linux binaries (musl static)
-    # ubuntu-22.04 (glibc 2.35): baseline mínimo p/ o xemonitor-gui (glibc).
-    # Roda em Ubuntu 22.04+, Debian 12+ e derivados; musl não é afetado.
+    name: Build Linux binaries (Rust, 100% do runtime)
+    # ubuntu-22.04 (glibc 2.35): baseline mínimo dos binários Rust.
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Zig
+      - name: Install Rust toolchain
         run: |
-          curl -fsSL https://ziglang.org/download/index.json -o /tmp/zig-index.json
-          ZIG_URL=$(python3 -c "import json;print(json.load(open('/tmp/zig-index.json'))['0.16.0']['x86_64-linux']['tarball'])")
-          curl -fsSL "$ZIG_URL" -o /tmp/zig.tar.xz
-          mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
-          echo "/opt/zig" >> "$GITHUB_PATH"
-          /opt/zig/zig version
-          mkdir -p ~/.cache/zig/tmp
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
 
-      - name: Install GUI dependency (dbus headers)
-        # SDL3 é compilado de fonte pelo próprio dvui (pacotes sdl/sdl_linux_deps
-        # do Zig); só o dbus do sistema (bandeja SNI) precisa de headers.
+      - name: Install GUI dependency (GTK4 + dbus headers)
+        # GUI GTK4 (gtk4-rs): libgtk-4-dev + libdbus (bandeja SNI via ksni).
         run: |
           sudo apt-get update
-          sudo apt-get install -y libdbus-1-dev
+          sudo apt-get install -y libgtk-4-dev libdbus-1-dev
 
-      - name: Build xemonitor (x86_64-linux-musl)
-        run: zig build -Dtarget=x86_64-linux-musl -Doptimize=ReleaseSafe
-
-      - name: Build bridge (x86_64-linux-musl)
-        run: zig build bridge -Doptimize=ReleaseSafe
-
-      - name: Build GUI (x86_64-linux-gnu, SDL3 de fonte + dbus do sistema)
-        run: zig build gui -Dtarget=x86_64-linux-gnu -Doptimize=ReleaseSafe
+      - name: Build (release — cliente + bridge + GUI)
+        run: cargo build --release
 
       - name: Unit tests
-        run: |
-          zig build test
-          zig build test-bridge
+        run: cargo test
 
       - name: Validate install.sh and entrypoints
         run: |
@@ -55,16 +41,16 @@ jobs:
           bash -n run_xemonitor run_xemonitor.sh xemonitor-autostart stop_xemonitor.sh status_xemonitor.sh
           systemd-analyze verify systemd/xemonitor-bridge.service systemd/xemonitor-gui.service
 
-      # O miniroot é gerado localmente (zig build bridge + build_miniroot.sh)
-      # e commitado em packaging/windows/miniroots/alpine-bridge-<ver>.<build>.tar.gz.
-      # O CI só usa o miniroot commitado (não recompila via Docker).
-      # Para gerar um novo: veja docs/bridge-versioning.md.
+      # O miniroot do deploy Windows/WSL é commitado em
+      # packaging/windows/miniroots/alpine-bridge-<ver>.<build>.tar.gz.
+      # O CI só usa o miniroot commitado (não recompila).
+      # NOTA: o rebuild do miniroot com o bridge Rust exige toolchain musl
+      # (rustup target add x86_64-unknown-linux-musl) — pendente (R4/R5 do
+      # roadmap do deploy Windows).
 
       - name: Prepare miniroot for Inno Setup (copy as alpine-bridge-current.tar.gz)
-        # O miniroot já está commitado (alpine-bridge-<ver>.<build>.tar.gz).
-        # Aqui só garantimos que existe um arquivo com nome fixo
+        # Pega o miniroot commitado mais recente e garante o nome fixo
         # (Inno Setup 6 não suporta wildcard em Source).
-        # Pega o arquivo mais recente de miniroots que não seja o "current".
         run: |
           cd "$GITHUB_WORKSPACE"
           MIN=$(ls -1t packaging/windows/miniroots/alpine-bridge-*.tar.gz 2>/dev/null \
@@ -88,22 +74,22 @@ jobs:
       - name: Package release tarball
         run: |
           mkdir -p dist
-          cp zig-out/bin/xemonitor dist/xemonitor
-          cp zig-out/bin/bridge dist/xemonitor-bridge
-          cp zig-out/bin/xemonitor-gui dist/xemonitor-gui
+          cp target/release/xemonitor dist/xemonitor
+          cp target/release/xemonitor-bridge dist/xemonitor-bridge
+          cp target/release/xemonitor-gui dist/xemonitor-gui
           cp uninstall.sh dist/xemonitor-uninstall
           chmod +x dist/xemonitor-uninstall
           # Diagnostico/auto-recuperacao (instalado como /usr/local/bin/xemonitor-diagnose).
           cp diagnose_xemonitor.sh dist/xemonitor-diagnose
           chmod +x dist/xemonitor-diagnose
-          # Ícone do app (hicolor 512x512; renomeado sem espaço p/ o tar)
-          cp "src/Barcode Scanner.png" dist/xemonitor.png
+          # Ícone do app (hicolor; renomeado sem espaço p/ o tar)
+          cp "src/Barcode Scanner.png" dist/xemonitor.png || true
           mkdir -p dist/openrc dist/systemd dist/scripts dist/entrypoint
           cp openrc/xemonitor-bridge dist/openrc/xemonitor-bridge
           cp systemd/xemonitor-bridge.service dist/systemd/xemonitor-bridge.service
           cp scripts/install_bridge_service.sh dist/scripts/install_bridge_service.sh
-          # Entrypoints (console de controle do paradigma atual; install.sh instala
-          # em /usr/local/bin e instala a unit de usuario do bridge).
+          # Entrypoints (console de controle; install.sh instala em
+          # /usr/local/bin e instala a unit de usuario do bridge).
           cp run_xemonitor dist/entrypoint/run_xemonitor
           cp run_xemonitor.sh dist/entrypoint/run_xemonitor.sh
           cp stop_xemonitor.sh dist/entrypoint/stop_xemonitor.sh
@@ -122,50 +108,16 @@ jobs:
             xemonitor-linux-x86_64.tar.gz.sha256
 
   build-windows:
-    name: Build Windows binaries + Installer
+    name: Build Installer (Windows deploy via WSL/miniroot)
+    # O cliente Windows nativo (SendInput em Rust) é a fase 2 da migração.
+    # O instalador atual empacota o miniroot commitado + scripts.
     runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Zig
-        run: |
-          $zigVersion = "0.16.0"
-          $zigUrl = "https://ziglang.org/download/$zigVersion/zig-x86_64-windows-$zigVersion.zip"
-          Invoke-WebRequest -Uri $zigUrl -OutFile zig.zip
-          Expand-Archive zig.zip -DestinationPath zig
-          $zigDir = Get-ChildItem zig | Where-Object { $_.PSIsContainer } | Select-Object -First 1
-          echo "ZIG_PATH=$($zigDir.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          echo "ZIG_GLOBAL_CACHE_DIR=$env:USERPROFILE\.cache\zig" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          & "$($zigDir.FullName)\zig.exe" version
-        shell: pwsh
-
-      - name: Setup Zig cache
-        run: |
-          mkdir -p "$env:USERPROFILE\.cache\zig\tmp"
-        shell: pwsh
-
-      - name: Install MSYS2 and libserialport
-        run: |
-          choco install msys2 -y --no-progress
-          $msys2Path = "C:\msys64\usr\bin\bash.exe"
-          & $msys2Path -lc "pacman -Sy --noconfirm mingw-w64-x86_64-libserialport"
-        shell: pwsh
-
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
-        shell: pwsh
-
-      - name: Build xemonitor (x86_64-windows)
-        run: '& "$env:ZIG_PATH\zig.exe" build -Dtarget=x86_64-windows -Doptimize=ReleaseSafe'
-        shell: pwsh
-
-      - name: Build GUI (x86_64-windows)
-        run: '& "$env:ZIG_PATH\zig.exe" build gui -Dtarget=x86_64-windows -Doptimize=ReleaseFast'
-        shell: pwsh
-
-      - name: Build bridge (x86_64-linux-musl)
-        run: '& "$env:ZIG_PATH\zig.exe" build bridge -Dtarget=x86_64-linux-musl -Doptimize=ReleaseSafe'
         shell: pwsh
 
       - name: Download miniroot from build-linux
@@ -173,13 +125,6 @@ jobs:
         with:
           name: miniroot-bridge
           path: packaging/windows/miniroots
-
-      - name: Copy Windows binaries to dist
-        run: |
-          mkdir -p dist
-          Copy-Item zig-out\bin\xemonitor.exe dist\xemonitor.exe
-          Copy-Item zig-out\bin\xemonitor-gui.exe dist\xemonitor-gui.exe
-        shell: pwsh
 
       - name: Compile Inno Setup Installer
         run: |
