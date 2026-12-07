@@ -172,7 +172,7 @@ jobs:
       - name: Download Windows artifacts
         uses: actions/download-artifact@v4
         with:
-          name: windows-installer
+          name: windows-client
           path: windows-artifacts
 
       - name: Publish release
@@ -181,5 +181,5 @@ jobs:
           files: |
             linux-artifacts/xemonitor-linux-x86_64.tar.gz
             linux-artifacts/xemonitor-linux-x86_64.tar.gz.sha256
-            windows-artifacts/XeMonitor-*-setup.exe
+            windows-artifacts/xemonitor-windows-x86_64.zip
           generate_release_notes: true
