@@ -11,6 +11,8 @@
 #   - systemd  (Arch/CachyOS/Debian...) -> xemonitor-bridge.service
 #   - OpenRC   (Alpine WSL...)          -> /etc/init.d/xemonitor-bridge
 #
+# v1.7.0: install escreve lang= (locale do sistema: pt* => pt_br; resto => us);
+#          reinstralaçao preserva lang= explicito; diagnose bilingue + CI.
 # v1.4.2: corrige a URL de download por tag especifica (era
 #          releases/{TAG}/download -> 404; agora releases/download/{TAG}).
 # v1.4.1: resolve versao real da release quando VERSION=latest (API do GitHub)
@@ -45,7 +47,7 @@
 set -euo pipefail
 
 REPO="isaacangello/XeMonitor"
-INSTALL_VERSION="1.6.0"
+INSTALL_VERSION="1.7.0"
 TARBALL="xemonitor-linux-x86_64.tar.gz"
 VERSION="${XEMONITOR_VERSION:-latest}"
 PREFIX="/usr/local"
@@ -65,7 +67,7 @@ YDOTOOL_SESSION="wayland"
 
 usage() {
     cat <<'HELP'
-XeMonitor - instalador Linux (v1.6.0)
+XeMonitor - instalador Linux (v1.7.0)
 
 Uso:
   curl -LsSf https://raw.githubusercontent.com/isaacangello/XeMonitor/main/install.sh | bash
@@ -313,6 +315,19 @@ detect_session() {
     fi
     [ -z "$s" ] && s="tty"
     echo "$s"
+}
+
+# ---------- Detectar idioma da UI (pt_br | us) ----------
+# Regra unica do projeto (GUI, diagnose, WiX): locale pt* => pt_br;
+# qualquer outro (ou C/POSIX/vazio) => us. Usado so quando nao ha lang=
+# explicito na conf anterior.
+detect_lang() {
+    local loc="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+    case "$loc" in
+        ""|C|POSIX|posix|C.UTF-8|C.utf8) printf 'us\n' ;;
+        pt*|PT*)                         printf 'pt_br\n' ;;
+        *)                               printf 'us\n' ;;
+    esac
 }
 
 # ---------- Detectar grupos efetivos do usuario real ----------
@@ -814,6 +829,17 @@ EOF
         CONF_SERVER_MODE="systemd-system"
         [ "$SERVICE_MODE" = "user" ] && CONF_SERVER_MODE="systemd-user"
         if [ "$SERVICE" = "0" ] || [ "$CLIENT_ONLY" = "1" ]; then CONF_SERVER_MODE="external"; fi
+        # Idioma: preserva o lang= explicito de uma conf anterior; senao detecta
+        # do locale do ambiente (pt* => pt_br; resto => us). Sempre gravado, para
+        # o diagnostico/GUI nao sairem com o idioma errado apos (re)instalar.
+        CONF_LANG=""
+        if [ -f "$CFG_DIR_USER/xemonitor-gui.conf" ]; then
+            CONF_LANG="$(sed -n 's/^lang=//p' "$CFG_DIR_USER/xemonitor-gui.conf" | tail -1 | tr -d '\r')"
+        fi
+        case "$CONF_LANG" in
+            us|pt_br) : ;;
+            *) CONF_LANG="$(detect_lang)" ;;
+        esac
         cat > "$TMP/xemonitor-gui.conf" <<EOF
 tcp_host=127.0.0.1
 tcp_port=9000
@@ -826,8 +852,10 @@ log_path=${CFG_DIR_USER}/xemonitor.log
 auto_start=true
 auto_enable=$([ "$SERVICE" = "1" ] && echo true || echo false)
 fake_scan_ms=
+lang=${CONF_LANG}
 tray_enabled=true
 EOF
+        log "idioma da UI: ${CONF_LANG}";
         sudo_run install -m 0644 "$TMP/xemonitor-gui.conf" "$CFG_DIR_USER/xemonitor-gui.conf"
         sudo_run chown -R "$REAL_USER" "$CFG_DIR_USER" 2>/dev/null || true
         log "config central em ${CFG_DIR_USER}/."

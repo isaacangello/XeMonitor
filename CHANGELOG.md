@@ -4,6 +4,33 @@
 
 ### Added
 
+- **Idioma da UI detectado automaticamente** — `lang` só continua explícito
+  quando o usuário escolhe: sem `lang=`, o locale do ambiente decide
+  (`LC_ALL > LC_MESSAGES > LANG`), com `pt*` → `pt_br` e **todo o resto
+  (inclusive `C`) → `us`** (inglês passa a ser o padrão). Fonte única
+  `xemonitor-core::lang` (testada); aplicada na GUI, em `run_xemonitor.sh`,
+  no instalador Linux (que agora grava `lang=` na conf e preserva escolhas
+  anteriores em reinstalações) e no futuro instalador WiX
+  (`CultureInfo.CurrentUICulture`; GUI Windows nativa usaria
+  `GetUserDefaultUILanguage`).
+- `diagnose_xemonitor.sh` **bilíngue** — catálogo EN/PT completo (incluindo
+  `--help`, `--fix` e `--test-serial`); `lang=` da conf precede o locale;
+  overrides `--lang us|pt_br` e `XEMONITOR_LANG`.
+
+### Fixed
+
+- `xemonitor-diagnose --check` agora é coerente com o runtime: identifica o
+  injetor real do cliente (default `uinput`; `--inject` na cmdline faz o
+  modo direto) e só checa `ydotool` em sessão Wayland / `xdotool` em X11.
+  `ydotool`/`xdotool` são **fallbacks** do uinput — instalados ou não, com
+  uinput utilizável viraram `INFO` (não mais avisos espúrios em máquinas
+  onde o caminho principal funciona).
+- A checagem de driver do diagnose funciona com o device por symlink
+  (`/dev/serial/by-id/...`): resolve para o tty real antes do sysfs e aceita
+  a propriedade `ID_USB_DRIVER` (além de `DRIVER`), reconhecendo `ch341*`.
+
+### Added
+
 - **Migração para Rust (fase 1)** — workspace Cargo (`crates/`) com
   `xemonitor-core` (paths, logger datado, serial termios+DTR/RTS), cliente
   `xemonitor` (serial/TCP/stdin + uinput/ydotool/xdotool) e `xemonitor-bridge`

@@ -40,7 +40,10 @@ plano B (plugins de serviço/tarefa; `makensis` roda no Linux).
    `%APPDATA%\xemonitor\xemonitor-gui.conf` com
    `server_mode=wsl`, `tcp_port=9000`, `http_port=9001`,
    `client_path={app}\xemonitor.exe`, `auto_start=true`,
-   `lang=` (preserva se o arquivo já existir — update-or-append).
+   `lang=` — detecção automática: `CultureInfo.CurrentUICulture`;
+   `pt-BR` → `pt_br`, qualquer outro → `us`. Um `lang=` válido já
+   existente é preservado (update-or-append). Em sistemas em inglês o
+   XeMonitor instala em inglês por padrão.
 4. **RemoveAll** (uninstall): para o cliente (taskkill), remove tarefa,
    `wsl --unregister XeMonitor` **com prompt de confirmação**
    (só se o usuário marcar a checkbox "remover dados do leitor no WSL").
@@ -70,4 +73,6 @@ plano B (plugins de serviço/tarefa; `makensis` roda no Linux).
   `uninstall_autostart.bat` são removidos NESTE passo (o WiX cobre tudo).
 - O cliente Windows GUI (fase 2b) entra como feature separada no MSI
   quando existir (`xemonitor-gui.exe` Rust/GTK — GTK runtime no Windows
-  é o desafio; alternativa: tray-only via Win32 no cliente).
+  é o desafio; alternativa: tray-only via Win32 no cliente). A GUI nativa
+  deve usar `GetUserDefaultUILanguage` (fallback: `us`), a mesma regra do
+  `xemonitor-core::lang::detect` — `lang=` explícito sempre vence.

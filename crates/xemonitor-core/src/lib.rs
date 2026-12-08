@@ -4,6 +4,7 @@
 //! `src/main.zig` e da serial crua (termios + DTR/RTS) de `src/bridge.zig` /
 //! `src/main.zig`. Sem dependências além de `libc`.
 
+pub mod lang;
 pub mod logx;
 pub mod paths;
 #[cfg(unix)]

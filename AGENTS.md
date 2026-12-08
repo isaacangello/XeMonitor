@@ -185,6 +185,8 @@ wsl -d Alpine -u root systemctl status docker
 - Preferir `logPrint()` (stderr + log datado `xemonitor-YYYY-MM-DD.log`) em vez de `std.debug.print`.
 - Logs das 3 vias (stdin/TCP/serial): `[scan] '...'` (conteúdo lido), `[info] injected '...'` e `[info] enter sent` (sucesso do SendInput). Eco cru de byte foi removido — não reintroduzir.
 - Ícone de bandeja é **opt-in** (`--tray`); padrão desligado. O ícone usa PowerShell oculto — se o processo for morto com `taskkill /f`, vira órfão (limpar cache `TrayNotify` + reiniciar explorer).
+- **Idioma da UI**: `lang=` explícito sempre vence; sem ele, detecta do ambiente (`LC_ALL > LC_MESSAGES > LANG`), com `pt*` → `pt_br` e **todo o resto → `us`** (inglês é o padrão; `diagnose_xemonitor.sh` é bilíngue). Fonte única Rust = `xemonitor_core::lang`; o install/run replicam a mesma regra em shell. Windows usa `CultureInfo.CurrentUICulture` (custom action WiX) / `GetUserDefaultUILanguage` (GUI nativa, fase 2b).
+- **`ydotool`/`xdotool` são FALLBACKS** do `uinput` (Wayland → ydotool, X11 → xdotool; só entram se o uinput falhar, ou via `--inject` direto). `uinput` é o injetor principal no Linux; o diagnose deve refletir isso — não exigir os dois.
 - O modo TCP do bridge deve aceitar múltiplas conexões (xemonitor reconecta a cada 2s).
 - Validar injeção sem elevado: tarefa agendada com `/rl LIMITED` + wrapper `.cmd` que redireciona stdout/stderr para arquivo; ler o log com a ferramenta read (a saída do terminal corrompe bytes).
 - **LEIA `docs/KNOWN_ISSUES.md` antes de "corrigir" um sintoma** — muitos "fixes"

@@ -328,8 +328,9 @@ fn read_conf() -> Conf {
         auto_start: true,
         serial_device: "/dev/ttyUSB0".into(),
         baud: "115200".into(),
+        // Sem `lang=` na conf: detecta do locale (pt* → pt_br; resto → us).
         reader: String::new(),
-        lang: "pt_br".into(),
+        lang: xemonitor_core::lang::detect().to_string(),
     };
     for line in raw.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };

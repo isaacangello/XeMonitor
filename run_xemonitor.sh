@@ -44,6 +44,17 @@ ACTIVE_READER=""
 LANG_SEL=""
 SET_KEYS=()
 
+# Idioma da UI (us|pt_br): locale do ambiente; mesma regra da GUI/install.
+detect_lang() {
+    local loc="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+    case "$loc" in
+        ""|C|POSIX|posix) printf 'us\n' ;;
+        C.UTF-8|C.utf8)    printf 'us\n' ;;
+        pt*|PT*)           printf 'pt_br\n' ;;
+        *)                 printf 'us\n' ;;
+    esac
+}
+
 load_conf() {
     [ -f "$CONF" ] || return 0
     while IFS='=' read -r key value; do
@@ -66,6 +77,8 @@ load_conf() {
 
 mkdir -p "$CFG_DIR"
 load_conf
+# Sem lang= na conf: detectar do locale (pt* → pt_br; resto → us).
+case "$LANG_SEL" in us|pt_br) ;; *) LANG_SEL="$(detect_lang)" ;; esac
 [ "$SERVER_MODE" = "systemd-system" ] && SYSTEM_MODE=1
 
 usage() {
@@ -405,6 +418,7 @@ if [ "$REPAIR" = "1" ]; then
     echo "[repair] parando cliente + bridge..."
     pkill -x xemonitor 2>/dev/null || true
     systemctl --user stop "$UNIT_NAME" 2>/dev/null || true
+    PREV_LANG="$LANG_SEL"
     GOLDEN="${XEMONITOR_GOLDEN_CONF:-/etc/xemonitor/golden.conf}"
     LKG="${XEMONITOR_LKG_CONF:-$CFG_DIR/last-good.conf}"
     if [ "$FACTORY" = "1" ] || [ ! -r "$LKG" ]; then
@@ -421,7 +435,13 @@ if [ "$REPAIR" = "1" ]; then
     fi
     SOURCE_MODE="tcp"; SYSTEM_MODE=0; SERVER_MODE="systemd-user"
     DEVICE_EXPLICIT=0; AUTO_ENABLE=1; FAKE_SCAN=""
+    # O idioma escolhido pelo usuário sobrevive ao reparo (LKG/golden podem não tê-lo).
     load_conf
+    if [ "$FACTORY" != "1" ] && [ -n "$PREV_LANG" ]; then
+        LANG_SEL="$PREV_LANG"
+        set_conf_key lang "$LANG_SEL"
+    fi
+    case "$LANG_SEL" in us|pt_br) ;; *) LANG_SEL="$(detect_lang)" ;; esac
     [ "$SERVER_MODE" = "systemd-system" ] && SYSTEM_MODE=1
     if [ ! -e "$DETECTED_DEVICE" ]; then
         DETECTED_DEVICE="$(detect_ch340_device || echo /dev/ttyUSB0)"
