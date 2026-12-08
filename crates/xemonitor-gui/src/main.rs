@@ -186,6 +186,26 @@ const PT_BR: Table = &[
     ("lang_apply", "Aplicar idioma (reinicia a GUI)"),
     ("tray_show", "Mostrar janela"),
     ("tray_quit", "Sair"),
+    ("btn_copy", "Copiar códigos"),
+    ("btn_export", "Exportar…"),
+    ("btn_clear", "Zerar scans"),
+    ("picker_title", "Exportar — escolha os arquivos"),
+    ("picker_hint", "Marque os períodos; arquivos .1, .2… são os gerados pelo Zerar."),
+    ("picker_all", "Todos"),
+    ("picker_none", "Nenhum"),
+    ("picker_ok", "Exportar"),
+    ("picker_cancel", "Cancelar"),
+    ("picker_seg_atual", "atual"),
+    ("copy_ok", "{n} código(s) copiado(s) (sem timestamp)."),
+    ("copy_empty", "Nada para copiar: nenhum scan hoje."),
+    ("export_empty", "Nenhum arquivo selecionado."),
+    ("copy_fail", "Falha ao copiar para a área de transferência."),
+    ("export_ok", "Exportado: {p} ({n} código(s), sem timestamp)."),
+    ("export_fail", "Falha ao exportar: {e}"),
+    ("clear_confirm_title", "Zerar scans"),
+    ("clear_confirm_text", "O arquivo de hoje será arquivado como {a} e um novo arquivo vazio será iniciado. Nada é perdido. Continuar?"),
+    ("clear_ok", "Scans zerados; arquivo anterior salvo como {a}."),
+    ("clear_fail", "Falha ao zerar scans: {e}"),
     ("version_note", "v{v} · conf: entrypoint (só leitura) · {c}"),
 ];
 
@@ -233,6 +253,26 @@ const US: Table = &[
     ("lang_apply", "Apply language (restarts the GUI)"),
     ("tray_show", "Show window"),
     ("tray_quit", "Quit"),
+    ("btn_copy", "Copy codes"),
+    ("btn_export", "Export…"),
+    ("btn_clear", "Clear scans"),
+    ("picker_title", "Export — choose files"),
+    ("picker_hint", "Check the periods; .1, .2… files are the ones created by Clear scans."),
+    ("picker_all", "All"),
+    ("picker_none", "None"),
+    ("picker_ok", "Export"),
+    ("picker_cancel", "Cancel"),
+    ("picker_seg_atual", "current"),
+    ("copy_ok", "{n} code(s) copied (no timestamp)."),
+    ("copy_empty", "Nothing to copy: no scans today."),
+    ("export_empty", "No file selected."),
+    ("copy_fail", "Failed to copy to the clipboard."),
+    ("export_ok", "Exported: {p} ({n} code(s), no timestamp)."),
+    ("export_fail", "Export failed: {e}"),
+    ("clear_confirm_title", "Clear scans"),
+    ("clear_confirm_text", "Today's file will be archived as {a} and a new empty file will start. Nothing is lost. Continue?"),
+    ("clear_ok", "Scans cleared; previous file saved as {a}."),
+    ("clear_fail", "Failed to clear scans: {e}"),
     ("version_note", "v{v} · config: entrypoint (read-only) · {c}"),
 ];
 
@@ -453,6 +493,279 @@ fn append_scans_backup(code: &str, ts_ms: i64) {
     }
 }
 
+// ------------------------------------------------------- copiar / exportar / zerar
+
+/// Caminho do arquivo de um (data, segmento) — segmento "atual" ou o índice
+/// do arquivado (`"1"`, `"2"`…).
+fn scans_file_path(date: &str, segment: &str) -> std::path::PathBuf {
+    scans_file_path_in(&xemonitor_core::paths::config_dir(), date, segment)
+}
+
+fn scans_file_path_in(dir: &std::path::Path, date: &str, segment: &str) -> std::path::PathBuf {
+    let name = if segment == "atual" {
+        format!("{}{}.log", xemonitor_core::paths::SCANS_LOG_PREFIX, date)
+    } else {
+        xemonitor_core::paths::scans_archive_name(date, segment.parse().unwrap_or(0))
+    };
+    dir.join(name)
+}
+
+/// Códigos (sem timestamp) de um arquivo de scans; vazio se não existe.
+fn scan_codes_from_file(path: &std::path::Path) -> Vec<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => xemonitor_core::paths::scan_codes_from_text(&text),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Quantidade de códigos de um arquivo (rótulos do seletor).
+fn scan_count(path: &std::path::Path) -> usize {
+    scan_codes_from_file(path).len()
+}
+
+/// Copia os códigos para a área de transferência — um por linha, sem timestamp.
+fn copy_codes_to_clipboard(codes: &[String]) -> Result<(), String> {
+    let display =
+        gtk4::gdk::Display::default().ok_or_else(|| "display GDK indisponível".to_string())?;
+    display.clipboard().set_text(&codes.join("\n"));
+    Ok(())
+}
+
+/// Arquiva o arquivo do dia como `xemonitor-scans-<data>.N.log` e inicia um
+/// novo vazio. `None` = não havia scans para arquivar (nada é perdido).
+fn archive_and_reset_scans(date: &str) -> Result<Option<String>, String> {
+    archive_and_reset_scans_in(&xemonitor_core::paths::config_dir(), date)
+}
+
+fn archive_and_reset_scans_in(
+    dir: &std::path::Path,
+    date: &str,
+) -> Result<Option<String>, String> {
+    let current = scans_file_path_in(dir, date, "atual");
+    if scan_count(&current) > 0 {
+        let n = xemonitor_core::paths::next_archive_index(dir, date);
+        let archive_name = xemonitor_core::paths::scans_archive_name(date, n);
+        std::fs::rename(&current, dir.join(&archive_name)).map_err(|e| e.to_string())?;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&current)
+            .map_err(|e| e.to_string())?;
+        Ok(Some(archive_name))
+    } else {
+        // Sem scans: só garante que o arquivo existe.
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&current)
+            .map_err(|e| e.to_string())?;
+        Ok(None)
+    }
+}
+
+/// Junta os códigos dos arquivos selecionados. Com mais de um dia, cada
+/// linha leva a data (`2026-12-08 123`) — senão a ordem ficaria ambígua.
+fn collect_codes(files: &[(String, String)]) -> Vec<String> {
+    collect_codes_in(&xemonitor_core::paths::config_dir(), files)
+}
+
+fn collect_codes_in(dir: &std::path::Path, files: &[(String, String)]) -> Vec<String> {
+    let multi_day: std::collections::HashSet<&str> =
+        files.iter().map(|(d, _)| d.as_str()).collect();
+    let mut out = Vec::new();
+    for (date, seg) in files {
+        for code in scan_codes_from_file(&scans_file_path_in(dir, date, seg)) {
+            if multi_day.len() > 1 {
+                out.push(format!("{date} {code}"));
+            } else {
+                out.push(code);
+            }
+        }
+    }
+    out
+}
+
+/// Diálogo de confirmação simples (MessageDialog, GTK 4.0 — compatível com o CI).
+fn confirm_scans_clear(
+    window: &ApplicationWindow,
+    t: &std::sync::Arc<I18n>,
+    tx: &std::sync::mpsc::Sender<Msg>,
+    archive_hint: &str,
+) {
+    let text = t.get("clear_confirm_text").replace("{a}", archive_hint);
+    let dlg = gtk4::MessageDialog::builder()
+        .transient_for(window)
+        .modal(true)
+        .text(t.get("clear_confirm_title"))
+        .secondary_text(text)
+        .buttons(gtk4::ButtonsType::OkCancel)
+        .build();
+    let tx_c = tx.clone();
+    dlg.connect_response(move |dlg, resp| {
+        if resp == gtk4::ResponseType::Ok {
+            let _ = tx_c.send(Msg::ClearNow);
+        }
+        dlg.close();
+    });
+    dlg.show();
+}
+
+/// Seletor de arquivos (checkbox por período) antes do diálogo de salvamento.
+fn open_export_picker(
+    window: &ApplicationWindow,
+    t: &std::sync::Arc<I18n>,
+    tx: &std::sync::mpsc::Sender<Msg>,
+) {
+    let today = xemonitor_core::timefmt::today_date();
+    let files = xemonitor_core::paths::list_scans_files(&xemonitor_core::paths::config_dir());
+
+    let picker = gtk4::Window::builder()
+        .title(t.get("picker_title"))
+        .transient_for(window)
+        .modal(true)
+        .default_width(460)
+        .default_height(420)
+        .build();
+
+    let vbox = Box::new(Orientation::Vertical, 8);
+    vbox.set_margin_top(12);
+    vbox.set_margin_bottom(12);
+    vbox.set_margin_start(12);
+    vbox.set_margin_end(12);
+    vbox.add_css_class("root");
+
+    let hint = Label::new(Some(&t.get("picker_hint")));
+    hint.add_css_class("panel-hint");
+    hint.set_wrap(true);
+    vbox.append(&hint);
+
+    let list = Box::new(Orientation::Vertical, 4);
+    let mut checks: Vec<(CheckButton, String, String)> = Vec::new();
+    if files.is_empty() {
+        list.append(&Label::new(Some(&t.get("copy_empty"))));
+    }
+    for (date, seg) in &files {
+        let path = scans_file_path(date, seg);
+        let n = scan_count(&path);
+        let seg_label = if seg == "atual" {
+            t.get("picker_seg_atual")
+        } else {
+            format!("#{seg}")
+        };
+        let label = format!("{}  ·  {}  ·  {} código(s)", date, seg_label, n);
+        let cb = CheckButton::with_label(&label);
+        cb.set_active(date == &today && seg == "atual");
+        list.append(&cb);
+        checks.push((cb, date.clone(), seg.clone()));
+    }
+    let scroll = ScrolledWindow::builder().child(&list).vexpand(true).build();
+    vbox.append(&scroll);
+
+    let row = Box::new(Orientation::Horizontal, 8);
+    let b_all = Button::with_label(&t.get("picker_all"));
+    let b_none = Button::with_label(&t.get("picker_none"));
+    let b_ok = Button::with_label(&t.get("picker_ok"));
+    b_ok.add_css_class("primary");
+    let b_cancel = Button::with_label(&t.get("picker_cancel"));
+    row.append(&b_all);
+    row.append(&b_none);
+    row.append(&b_ok);
+    row.append(&b_cancel);
+    vbox.append(&row);
+
+    picker.set_child(Some(&vbox));
+
+    {
+        let checks = checks.clone();
+        b_all.connect_clicked(move |_| {
+            for (cb, _, _) in &checks {
+                cb.set_active(true);
+            }
+        });
+    }
+    {
+        let checks = checks.clone();
+        b_none.connect_clicked(move |_| {
+            for (cb, _, _) in &checks {
+                cb.set_active(false);
+            }
+        });
+    }
+    {
+        let picker_c = picker.clone();
+        b_cancel.connect_clicked(move |_| picker_c.close());
+    }
+    {
+        let checks = checks.clone();
+        let t_c = std::sync::Arc::clone(t);
+        let tx_c = tx.clone();
+        let win_c = window.clone();
+        b_ok.connect_clicked(move |_| {
+            let selected: Vec<(String, String)> = checks
+                .iter()
+                .filter(|(cb, _, _)| cb.is_active())
+                .map(|(_, d, s)| (d.clone(), s.clone()))
+                .collect();
+            if selected.is_empty() {
+                let _ = tx_c.send(Msg::Status(t_c.get("export_empty"), true));
+                return;
+            }
+            open_save_dialog(&win_c, &t_c, &tx_c, selected);
+        });
+    }
+
+    picker.present();
+}
+
+/// Diálogo nativo de salvamento — grava os códigos selecionados (sem timestamp).
+fn open_save_dialog(
+    window: &ApplicationWindow,
+    t: &std::sync::Arc<I18n>,
+    tx: &std::sync::mpsc::Sender<Msg>,
+    files: Vec<(String, String)>,
+) {
+    let chooser = gtk4::FileChooserNative::builder()
+        .title(t.get("picker_title"))
+        .transient_for(window)
+        .modal(true)
+        .action(gtk4::FileChooserAction::Save)
+        .accept_label(t.get("picker_ok"))
+        .cancel_label(t.get("picker_cancel"))
+        .build();
+    let default_date = files
+        .iter()
+        .map(|(d, _)| d.as_str())
+        .max()
+        .unwrap_or("")
+        .to_string();
+    chooser.set_current_name(&format!("xemonitor-{}.txt", default_date));
+
+    let t_c = std::sync::Arc::clone(t);
+    let tx_c = tx.clone();
+    chooser.connect_response(move |chooser, resp| {
+        if resp != gtk4::ResponseType::Accept {
+            return;
+        }
+        let Some(file) = chooser.file() else { return };
+        let Some(path) = file.path() else { return };
+        let codes = collect_codes(&files);
+        match std::fs::write(&path, codes.join("\n") + "\n") {
+            Ok(()) => {
+                let msg = t_c
+                    .get("export_ok")
+                    .replace("{p}", &path.display().to_string())
+                    .replace("{n}", &codes.len().to_string());
+                let _ = tx_c.send(Msg::Status(msg, true));
+            }
+            Err(e) => {
+                let msg = t_c.get("export_fail").replace("{e}", &e.to_string());
+                let _ = tx_c.send(Msg::Status(msg, false));
+            }
+        }
+    });
+    chooser.show();
+}
+
 /// Extrai code/ts de uma linha SSE `data: {"code":"...","ts":...}`.
 fn parse_sse(line: &[u8]) -> Option<(String, i64)> {
     let s = std::str::from_utf8(line).ok()?;
@@ -526,12 +839,21 @@ enum Msg {
     RepairDone(String),
     ShowWindow,
     Quit,
+    CopyNow,
+    ExportNow,
+    /// Pedido de zerar (botão/bandeja) — abre a confirmação antes.
+    ClearRequested,
+    /// Confirmação aceita — executa o arquivamento + zeramento.
+    ClearNow,
 }
 
 // ---- bandeja (SNI via ksni; ícone = hicolor/xemonitor instalado no start)
 struct TrayMenu {
     tx: std::sync::mpsc::Sender<Msg>,
     show: String,
+    copy: String,
+    export: String,
+    clear: String,
     repair: String,
     quit: String,
 }
@@ -549,14 +871,48 @@ impl ksni::Tray for TrayMenu {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
         let tx_show = self.tx.clone();
+        let tx_copy = self.tx.clone();
+        let tx_export = self.tx.clone();
+        let tx_clear = self.tx.clone();
         let tx_rep = self.tx.clone();
         let tx_quit = self.tx.clone();
-        let (show, repair, quit) = (self.show.clone(), self.repair.clone(), self.quit.clone());
+        let (show, copy, export, clear, repair, quit) = (
+            self.show.clone(),
+            self.copy.clone(),
+            self.export.clone(),
+            self.clear.clone(),
+            self.repair.clone(),
+            self.quit.clone(),
+        );
         vec![
             StandardItem {
                 label: show,
                 activate: std::boxed::Box::new(move |_t| {
                     let _ = tx_show.send(Msg::ShowWindow);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: copy,
+                activate: std::boxed::Box::new(move |_t| {
+                    let _ = tx_copy.send(Msg::CopyNow);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: export,
+                activate: std::boxed::Box::new(move |_t| {
+                    let _ = tx_export.send(Msg::ExportNow);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: clear,
+                activate: std::boxed::Box::new(move |_t| {
+                    let _ = tx_clear.send(Msg::ClearRequested);
                 }),
                 ..Default::default()
             }
@@ -686,6 +1042,9 @@ fn build_ui(app: &Application) {
     let btn_row = Box::new(Orientation::Horizontal, 8);
     let btn_client = Button::with_label(&t.get("btn_start_client"));
     let btn_backup = Button::with_label(&t.get("btn_open_backup"));
+    let btn_copy = Button::with_label(&t.get("btn_copy"));
+    let btn_export = Button::with_label(&t.get("btn_export"));
+    let btn_clear = Button::with_label(&t.get("btn_clear"));
     let btn_repair = Button::with_label(&t.get("btn_repair"));
     let btn_factory = Button::with_label(&t.get("btn_factory"));
     let btn_readers = Button::with_label(&t.get("btn_readers"));
@@ -693,6 +1052,9 @@ fn build_ui(app: &Application) {
     btn_readers.add_css_class("primary");
     btn_row.append(&btn_client);
     btn_row.append(&btn_backup);
+    btn_row.append(&btn_copy);
+    btn_row.append(&btn_export);
+    btn_row.append(&btn_clear);
     btn_row.append(&btn_repair);
     btn_row.append(&btn_factory);
     btn_row.append(&btn_readers);
@@ -802,6 +1164,9 @@ fn build_ui(app: &Application) {
             let menu = TrayMenu {
                 tx: tx_tray,
                 show: t_tr.get("tray_show"),
+                copy: t_tr.get("btn_copy"),
+                export: t_tr.get("btn_export"),
+                clear: t_tr.get("btn_clear"),
                 repair: t_tr.get("btn_repair"),
                 quit: t_tr.get("tray_quit"),
             };
@@ -852,6 +1217,7 @@ fn build_ui(app: &Application) {
     let buf_c = hist_buf.clone();
     let view_c = hist.clone();
     let win_c = window.clone();
+    let tx_c = tx.clone();
     let app_c = app.clone();
     let client_target = format!("{} --tcp {}:{}", conf.client_path, conf.tcp_host, conf.tcp_port);
     let t_c = Arc::clone(&t);
@@ -899,6 +1265,62 @@ fn build_ui(app: &Application) {
                     win_c.present();
                 }
                 Ok(Msg::Quit) => app_c.quit(),
+                Ok(Msg::CopyNow) => {
+                    let path = scans_backup_path();
+                    let codes = scan_codes_from_file(&path);
+                    if codes.is_empty() {
+                        let _ = tx_c.send(Msg::Status(t_c.get("copy_empty"), true));
+                    } else {
+                        match copy_codes_to_clipboard(&codes) {
+                            Ok(()) => {
+                                let msg = t_c
+                                    .get("copy_ok")
+                                    .replace("{n}", &codes.len().to_string());
+                                let _ = tx_c.send(Msg::Status(msg, true));
+                            }
+                            Err(e) => {
+                                let msg = t_c.get("copy_fail").replace("{e}", &e);
+                                let _ = tx_c.send(Msg::Status(msg, false));
+                            }
+                        }
+                    }
+                }
+                Ok(Msg::ExportNow) => {
+                    open_export_picker(&win_c, &t_c, &tx_c);
+                }
+                Ok(Msg::ClearRequested) => {
+                    // Nome que o arquivo teria ao arquivar (prévia p/ confirmação).
+                    let today = xemonitor_core::timefmt::today_date();
+                    let hint = xemonitor_core::paths::scans_archive_name(
+                        &today,
+                        xemonitor_core::paths::next_archive_index(
+                            &xemonitor_core::paths::config_dir(),
+                            &today,
+                        ),
+                    );
+                    confirm_scans_clear(&win_c, &t_c, &tx_c, &hint);
+                    win_c.present();
+                }
+                Ok(Msg::ClearNow) => {
+                    let today = xemonitor_core::timefmt::today_date();
+                    match archive_and_reset_scans(&today) {
+                        Ok(Some(name)) => {
+                            // Histórico na tela corresponde ao arquivo zerado.
+                            buf_c.set_text("");
+                            let msg = t_c.get("clear_ok").replace("{a}", &name);
+                            let _ = tx_c.send(Msg::Status(msg, true));
+                        }
+                        Ok(None) => {
+                            buf_c.set_text("");
+                            let msg = t_c.get("clear_ok").replace("{a}", "—");
+                            let _ = tx_c.send(Msg::Status(msg, true));
+                        }
+                        Err(e) => {
+                            let msg = t_c.get("clear_fail").replace("{e}", &e);
+                            let _ = tx_c.send(Msg::Status(msg, false));
+                        }
+                    }
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => break,
             }
@@ -925,6 +1347,24 @@ fn build_ui(app: &Application) {
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn();
+        });
+    }
+    {
+        let tx = tx.clone();
+        btn_copy.connect_clicked(move |_| {
+            let _ = tx.send(Msg::CopyNow);
+        });
+    }
+    {
+        let tx = tx.clone();
+        btn_export.connect_clicked(move |_| {
+            let _ = tx.send(Msg::ExportNow);
+        });
+    }
+    {
+        let tx = tx.clone();
+        btn_clear.connect_clicked(move |_| {
+            let _ = tx.send(Msg::ClearRequested);
         });
     }
     {
@@ -1258,4 +1698,94 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     });
 
     win.present();
+}
+
+// ---------------------------------------------------------------- testes
+// A lógica de arquivar/exportar roda fora do GTK: dá para testar headless
+// (XEMONITOR_CONFIG_DIR isola o diretório de config).
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("xemon-gui-{}-{}", std::process::id(), name));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_scans(path: &std::path::Path, codes: &[&str]) {
+        let text: String = codes
+            .iter()
+            .map(|c| format!("[12:00:00] {}\n", c))
+            .collect();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn scan_codes_from_file_drops_timestamps() {
+        let dir = temp_dir("codes");
+        let f = scans_file_path_in(&dir, "2026-12-08", "atual");
+        write_scans(&f, &["111", "222", "111"]);
+        assert_eq!(
+            scan_codes_from_file(&f),
+            vec!["111".to_string(), "222".to_string(), "111".to_string()]
+        );
+        assert!(scan_codes_from_file(&dir.join("inexistente.log")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn archive_and_reset_numbers_files() {
+        let dir = temp_dir("archive");
+        let current = scans_file_path_in(&dir, "2026-12-08", "atual");
+        write_scans(&current, &["7898405966679", "6971695581003"]);
+
+        // 1o zerar: arquiva como .1 e recria vazio.
+        let name = archive_and_reset_scans_in(&dir, "2026-12-08").unwrap().unwrap();
+        assert_eq!(name, "xemonitor-scans-2026-12-08.1.log");
+        assert_eq!(scan_codes_from_file(&current).len(), 0);
+        // O arquivado mantém os códigos (nada é perdido).
+        let archived = scans_file_path_in(&dir, "2026-12-08", "1");
+        assert_eq!(scan_codes_from_file(&archived).len(), 2);
+
+        // 2o zerar com arquivo vazio: não arquiva de novo.
+        assert!(archive_and_reset_scans_in(&dir, "2026-12-08").unwrap().is_none());
+
+        // Novos scans + 2o zerar com conteúdo → .2.
+        write_scans(&current, &["42"]);
+        let name = archive_and_reset_scans_in(&dir, "2026-12-08").unwrap().unwrap();
+        assert_eq!(name, "xemonitor-scans-2026-12-08.2.log");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collect_codes_single_day_is_pure() {
+        let dir = temp_dir("collect");
+        write_scans(&scans_file_path_in(&dir, "2026-12-08", "atual"), &["555"]);
+        write_scans(&scans_file_path_in(&dir, "2026-12-08", "1"), &["666"]);
+        let codes = collect_codes_in(&dir, &[
+            ("2026-12-08".into(), "1".into()),
+            ("2026-12-08".into(), "atual".into()),
+        ]);
+        assert_eq!(codes, vec!["666".to_string(), "555".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collect_codes_multi_day_prefixes_date() {
+        let dir = temp_dir("collect-multi");
+        write_scans(&scans_file_path_in(&dir, "2026-12-07", "atual"), &["777"]);
+        write_scans(&scans_file_path_in(&dir, "2026-12-08", "atual"), &["888"]);
+        let codes = collect_codes_in(&dir, &[
+            ("2026-12-07".into(), "atual".into()),
+            ("2026-12-08".into(), "atual".into()),
+        ]);
+        assert_eq!(
+            codes,
+            vec!["2026-12-07 777".to_string(), "2026-12-08 888".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

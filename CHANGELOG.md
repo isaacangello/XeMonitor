@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Copiar / Exportar / Zerar scans** (GUI + bandeja) — as duas primeiras
+  ações entregam **só os códigos, um por linha, sem timestamp**: Copiar joga
+  o segmento atual na área de transferência; Exportar abre um seletor com
+  checkboxes dos arquivos encontrados em `~/.config/xemonitor` (cada dia e
+  seus `.N` arquivados) e depois o diálogo de salvamento
+  (`xemonitor-<data>.txt`); com arquivos de dias diferentes o código leva o
+  prefixo da data. Zerar arquiva o arquivo do dia como
+  `xemonitor-scans-<data>.N.log` (próximo N livre, nada é descartado),
+  inicia um arquivo vazio e limpa o histórico na tela — sempre com
+  confirmação simples. Helpers e numeração vivem em
+  `xemonitor-core::paths` (`list_scans_files`, `next_archive_index`,
+  `scan_codes_from_text`), com testes.
+
 ### Fixed
 
 - **Histórico/backup não repete mais o último scan** (KNOWN_ISSUES #40) —
