@@ -572,3 +572,22 @@ necessária. Se um sintoma reaparecer, consulte primeiro esta lista.
   com `ls /proc/<bridge>/fd | wc -l` estável (≈8, não 1024).
 - **Refs**: journal 2026-12-07 (5724 accept errors, 1021 threads);
   diagnóstico na sessão 2026-12-07.
+
+## 40. Histórico/backup repete o último scan a cada ~32s (idle SSE replay)
+- **Sintoma**: `~/.config/xemonitor/xemonitor-scans-<dia>.log` acumula o
+  MESMO código repetido em intervalos de ~32s, sem ninguém escaneando.
+- **Causa raiz**: dupla. (1) O leitor SSE da GUI tem read-timeout de 30s —
+  em stream idle ele interpreta o timeout como queda e reconecta. (2) Na
+  reconexão, o `handle_sse` do bridge chamava `read_new` com `prev` VAZIO,
+  que devolve o último scan conhecido → replay. A GUI gravava cada replay
+  no backup do dia (`append_scans_backup`).
+- **Fix (v0.8.19)**: `/stream` passa a nascer no `current_seq()` e usa
+  `read_since` — assinante recebe só scans NOVOS (nada de replay; scans
+  repetidos continuam entrando, cada leitura física conta). Heartbeat SSE
+  (`: ping` a cada 15s) mantém o stream vivo; a GUI só reconecta em erro
+  real ou 2 timeouts sem heartbeat (~60s) e ignora linhas de comentário.
+- **Anti-regra**: replay no (re)connect do SSE é proibido; teste
+  `sse_subscribe_does_not_replay_last_scan`. Validação física: stream
+  idle 3min → backup do dia sem linhas novas.
+- **Refs**: scans-2026-12-08.log (20:17→20:19 a cada ~32s);
+  diagnóstico na sessão 2026-12-08.

@@ -86,7 +86,11 @@ impl SharedState {
         }
     }
 
-    /// Scan diferente do anterior (para o SSE; scans repetidos não reenviam).
+    /// Scan diferente do anterior (semântica antiga do SSE; hoje o /stream
+    /// usa `read_since` — replays no (re)connect duplicavam o último scan no
+    /// histórico/backup do usuário). Mantido com `#[cfg(test)]` para os
+    /// testes que documentam a semântica.
+    #[cfg(test)]
     fn read_new(&self, prev: &mut Vec<u8>) -> Option<Vec<u8>> {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.len == 0 {
@@ -463,9 +467,15 @@ fn handle_sse(mut stream: TcpStream, state: Arc<SharedState>) {
         return;
     }
 
-    let mut prev: Vec<u8> = Vec::new();
+    // Sem replay no (re)connect: o assinante nasce no seq atual e recebe só
+    // scans NOVOS. Antes usava read_new com `prev` vazio, que reenviava o
+    // último scan a cada idle-reconnect do leitor da GUI (timeout de 30s) —
+    // o usuário via o mesmo código repetido no histórico/backup do dia.
+    // `read_since` ainda entrega scans repetidos (cada leitura física conta).
+    let mut seq = state.current_seq();
+    let mut last_write = std::time::Instant::now();
     loop {
-        if let Some(data) = state.read_new(&mut prev) {
+        if let Some(data) = state.read_since(&mut seq) {
             // Remove CR/LF final para o JSON ficar limpo.
             let mut end = data.len();
             while end > 0 && (data[end - 1] == b'\r' || data[end - 1] == b'\n') {
@@ -477,6 +487,16 @@ fn handle_sse(mut stream: TcpStream, state: Arc<SharedState>) {
             if stream.write_all(msg.as_bytes()).is_err() {
                 break;
             }
+            last_write = std::time::Instant::now();
+        }
+        // Heartbeat SSE (linha de comentário `:` — o leitor da GUI ignora).
+        // Sem isso o stream idle estoura o read-timeout do leitor a cada 30s
+        // e ele reconecta sem necessidade.
+        if last_write.elapsed() >= Duration::from_secs(15) {
+            if stream.write_all(b": ping\n\n").is_err() {
+                break;
+            }
+            last_write = std::time::Instant::now();
         }
         // Poll: cliente SSE fechou → encerra (vazava fd+thread sem isso).
         if !peer_alive(stream.as_raw_fd(), 50, Some(&mut stream)) {
@@ -920,6 +940,25 @@ mod tests {
     fn update_and_get() {
         let state = state_with(b"1234567890");
         assert_eq!(state.get().unwrap(), b"1234567890");
+    }
+
+    // Regressão (bug do usuário): a GUI viaja pelo /stream; ao reconectar
+    // (timeout de 30s em stream idle) o bridge reenviava o último scan e o
+    // backup do dia acumulava o MESMO código a cada ~32s, sem ninguém
+    // escaneando. O assinante agora nasce no seq atual (só scans futuros).
+    #[test]
+    fn sse_subscribe_does_not_replay_last_scan() {
+        let state = state_with(b"7898405966679");
+        // Assinante novo: nenhum replay do último scan conhecido.
+        let mut seq = state.current_seq();
+        assert!(state.read_since(&mut seq).is_none());
+        // Scan novo (inclusive repetido = nova leitura física) é entregue.
+        state.update(b"7898405966679");
+        assert_eq!(state.read_since(&mut seq).unwrap(), b"7898405966679");
+        // Nada mais chega até a próxima atualização.
+        assert!(state.read_since(&mut seq).is_none());
+        // Heartbeat: seq estável enquanto o stream fica idle.
+        assert_eq!(state.current_seq(), seq);
     }
 
     #[test]

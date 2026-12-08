@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Histórico/backup não repete mais o último scan** (KNOWN_ISSUES #40) —
+  o `/stream` do bridge nasce no `current_seq()` e usa `read_since`:
+  assinante SSE recebe só scans novos, sem replay no (re)connect. A GUI
+  tinha read-timeout de 30s que gerava reconnect em stream idle e cada
+  reconexão reenviava o último código para o backup do dia (~32s de
+  intervalo, sem ninguém escaneando). Agora: heartbeat `: ping` a cada
+  15s, reconexão só em erro real/2 timeouts, e teste de regressão
+  `sse_subscribe_does_not_replay_last_scan`. Scans repetidos continuam
+  registrados (cada leitura física conta).
+
 ### Added
 
 - **Idioma da UI detectado automaticamente** — `lang` só continua explícito

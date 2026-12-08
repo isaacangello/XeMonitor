@@ -8,7 +8,7 @@
 //! i18n: t(key) us/pt_br via lang= da conf (dono: entrypoint).
 //! Conf: SOMENTE LEITURA (anti-drift KNOWN_ISSUES #37).
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
 
@@ -756,8 +756,24 @@ fn build_ui(app: &Application) {
                         let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(30)));
                         let mut buf = [0u8; 4096];
                         let mut acc: Vec<u8> = Vec::new();
+                        let mut idle_polls: u32 = 0;
                         loop {
                             match s.read(&mut buf) {
+                                // Timeout de leitura = stream idle (o bridge
+                                // manda heartbeat a cada 15s): mantém a
+                                // conexão. Só quebra em erro real/fechamento
+                                // ou após 2 timeouts sem heartbeat (~60s =
+                                // bridge mudou/parou de responder).
+                                Err(ref e)
+                                    if e.kind() == ErrorKind::WouldBlock
+                                        || e.kind() == ErrorKind::TimedOut =>
+                                {
+                                    idle_polls += 1;
+                                    if idle_polls >= 2 {
+                                        break;
+                                    }
+                                    continue;
+                                }
                                 Ok(0) | Err(_) => break,
                                 Ok(n) => {
                                     acc.extend_from_slice(&buf[..n]);
