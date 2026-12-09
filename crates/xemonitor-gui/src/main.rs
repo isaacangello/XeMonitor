@@ -61,7 +61,7 @@ button {
   min-height: 40px; padding: 0 14px; border-radius: 10px;
   border: 1px solid alpha(#f4c65d, 0.30);
   background: alpha(#1f1a0e, 0.85); color: #f6f2e2;
-  font-weight: 700; font-size: 13px;
+  font-weight: 700; font-size: 12px;
 }
 button:hover { border-color: alpha(#f4c65d, 0.50); }
 button.primary {
@@ -1040,6 +1040,8 @@ fn build_ui(app: &Application) {
     let a_title = Label::new(Some(&t.get("panel_actions")));
     a_title.add_css_class("panel-title");
     let btn_row = Box::new(Orientation::Horizontal, 8);
+    // Homogêneo: células de largura igual (alinham entre as duas fileiras).
+    btn_row.set_homogeneous(true);
     let btn_client = Button::with_label(&t.get("btn_start_client"));
     let btn_backup = Button::with_label(&t.get("btn_open_backup"));
     let btn_copy = Button::with_label(&t.get("btn_copy"));
@@ -1054,6 +1056,7 @@ fn build_ui(app: &Application) {
     // Fileira 2 — cliente/reparo (manutenção). Oito botões em uma linha só
     // machucavam numa janela de 600px.
     let btn_row2 = Box::new(Orientation::Horizontal, 8);
+    btn_row2.set_homogeneous(true);
     btn_row2.set_margin_top(4);
     btn_row.append(&btn_copy);
     btn_row.append(&btn_export);
