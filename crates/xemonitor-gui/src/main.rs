@@ -1050,14 +1050,19 @@ fn build_ui(app: &Application) {
     let btn_readers = Button::with_label(&t.get("btn_readers"));
     btn_repair.add_css_class("lime");
     btn_readers.add_css_class("primary");
-    btn_row.append(&btn_client);
-    btn_row.append(&btn_backup);
+    // Fileira 1 — arquivo de scans (uso diário do caixa).
+    // Fileira 2 — cliente/reparo (manutenção). Oito botões em uma linha só
+    // machucavam numa janela de 600px.
+    let btn_row2 = Box::new(Orientation::Horizontal, 8);
+    btn_row2.set_margin_top(4);
     btn_row.append(&btn_copy);
     btn_row.append(&btn_export);
     btn_row.append(&btn_clear);
-    btn_row.append(&btn_repair);
-    btn_row.append(&btn_factory);
-    btn_row.append(&btn_readers);
+    btn_row.append(&btn_backup);
+    btn_row2.append(&btn_client);
+    btn_row2.append(&btn_repair);
+    btn_row2.append(&btn_factory);
+    btn_row2.append(&btn_readers);
     let ver = Label::new(Some(
         &t.get("version_note").replace("{v}", APP_VERSION).replace("{c}", &conf.client_path),
     ));
@@ -1065,6 +1070,7 @@ fn build_ui(app: &Application) {
     ver.set_halign(gtk4::Align::Start);
     card_act.append(&a_title);
     card_act.append(&btn_row);
+    card_act.append(&btn_row2);
     card_act.append(&ver);
 
     let vbox = Box::new(Orientation::Vertical, 12);
