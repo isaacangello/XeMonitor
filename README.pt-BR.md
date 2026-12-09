@@ -2,7 +2,7 @@
 
 > **Leitor de código de barras → teclado virtual.** Transforma qualquer leitor de código de barras USB-Serial (ex.: Honeywell Granit 1900) em um teclado (keyboard wedge) no Windows e Linux.
 
-Aplicação em **Zig** que lê códigos de barras de um scanner (ex.: Honeywell 1900 / Granit) e injeta o conteúdo recebido como teclado no sistema operacional — virando um "teclado virtual" utilizável em qualquer programa.
+Aplicação em **Rust** que lê códigos de barras de um scanner (ex.: Honeywell 1900 / Granit) e injeta o conteúdo recebido como teclado no sistema operacional — virando um "teclado virtual" utilizável em qualquer programa.
 
 *Palavras-chave: software leitor de código de barras, Honeywell 1900, Honeywell Granit, leitor USB serial, CH340, adaptador USB serial, keyboard wedge, escanear para teclado.*
 
@@ -52,11 +52,13 @@ O bridge pode rodar localmente e o `xemonitor` injeta via **teclado virtual nati
   (Windows) — **logs datados** `xemonitor-YYYY-MM-DD.log` (um arquivo novo por dia,
   verificado a cada escrita), pids e `xemonitor-gui.conf` moram todos lá
   (override `XEMONITOR_CONFIG_DIR`; fallback para o diretório atual).
-- **GUI** (`xemonitor-gui`, DVUI+SDL3): janela + bandeja + controle do
-  bridge/cliente. **App principal no Windows** (modo `wsl` via `bridge_ctl.bat`);
-  no Linux com ícone da janela (X11 via `SDL_SetWindowIcon`; Wayland via
-  `.desktop`) e bandeja (opt-in `--tray`, padrão desligado). Config
-  `xemonitor-gui.conf` na pasta central, `auto_start` no login.
+- **GUI** (`xemonitor-gui`, GTK4 + bandeja ksni): janela + bandeja + controle do
+  bridge/cliente, histórico dos scans do dia com **Copiar / Exportar / Zerar**
+  (só os códigos, sem timestamp), presets de leitores, reparo/fábrica, idioma
+  selecionável (Português/Inglês, extras como `langs/<id>.ini`). **App principal
+  no Windows** (modo `wsl` via `bridge_ctl.bat`); no Linux o ícone vem do
+  `.desktop`/hicolor (app_id) e a bandeja usa StatusNotifierItem via D-Bus.
+  Config `xemonitor-gui.conf` na pasta central, `auto_start` no login.
 
 ## Instalação
 
@@ -68,12 +70,19 @@ Instalador oficial (baixa o binário da última GitHub Release e configura tudo 
 curl -LsSf https://raw.githubusercontent.com/isaacangello/XeMonitor/main/install.sh | bash
 ```
 
-- Instala `xemonitor`, `xemonitor-bridge` e `xemonitor-gui` em `/usr/local/bin`.
+- Instala `xemonitor`, `xemonitor-bridge`, `xemonitor-gui` e o **console de controle
+  `run_xemonitor`** (`start|stop|status`) em `/usr/local/bin`.
 - Cria as regras udev `99-ch340.rules` (`MODE="0666"`) e `99-xemonitor-uinput.rules`
   (`GROUP="input"`, `MODE="0660"`), além de `/etc/modules-load.d/xemonitor-uinput.conf`
   para o injetor nativo `/dev/uinput` funcionar direto.
 - Adiciona o usuário aos grupos `uucp`, `dialout` e `input`.
-- Instala e inicia o serviço `xemonitor-bridge` (systemd ou OpenRC) — já inicia com o sistema.
+- **Padrão (v1.5.0+) — bridge como unit systemd de USUÁRIO**
+  (`~/.config/systemd/user/xemonitor-bridge.service`, via `sg`, **sem sudo em
+  runtime**): com `loginctl enable-linger` o bridge sobe no BOOT (antes do login)
+  e a GUI entra pelo autostart XDG no login (`server_mode=systemd-user`,
+  `auto_start=true`). Controle manual: `run_xemonitor start|stop|status`.
+  `--system` instala o serviço de SISTEMA (root; boot headless); OpenRC
+  (Alpine WSL) e sessões headless continuam no serviço de sistema.
 - Instala o `.desktop` do app, o autostart XDG (GUI inicia no login) e um
   `~/.config/xemonitor/xemonitor-gui.conf` padrão (`auto_start=true`).
 - Também instala a unit systemd de usuário opcional
@@ -82,9 +91,10 @@ curl -LsSf https://raw.githubusercontent.com/isaacangello/XeMonitor/main/install
 - Requer `sudo` (ou rodar como root).
 
 **Distros suportadas**: o GUI do release (`xemonitor-gui`) é compilado no Ubuntu 22.04
-(glibc 2.35) e roda em **Ubuntu 22.04+ / Debian 12+** e derivados; os binários musl
-`xemonitor` e `xemonitor-bridge` rodam em qualquer distro. O instalador detecta apt
-no Debian/Ubuntu e instala as deps de runtime do GUI (`libdbus-1-3`, `libsystemd0`).
+(glibc 2.35) e roda em **Ubuntu 22.04+ / Debian 12+** e derivados; o bridge também
+é empacotado como **musl estático** no miniroot do Alpine (WSL). O instalador
+detecta apt no Debian/Ubuntu e instala as deps de runtime do GUI
+(`libdbus-1-3`, `libsystemd0`).
 
 **Desinstalar** (mantém a config e os logs) — o `install.sh` instala um comando
 no sistema (sem precisar baixar pelo CDN):
@@ -96,32 +106,68 @@ xemonitor-uninstall --purge   # remove tambem ~/.config/xemonitor (config, logs 
 
 (Alternativa de desenvolvedor/repo: `./uninstall.sh`.)
 
-Alternativa local (desenvolvedor): `zig build gui` + `zig-out/bin/xemonitor-gui` (ver `run_xemonitor.sh`).
+Alternativa local (desenvolvedor): `cargo build --release` → `target/release/xemonitor-gui`
+(ver `run_xemonitor.sh`).
 
 ### Windows
 
-1. Compile: `zig build` (gera `zig-out\bin\xemonitor.exe` e `xemonitor-gui.exe`).
+1. Compile o cliente com o toolchain MSVC nativo:
+   `cargo build --release -p xemonitor --target x86_64-pc-windows-msvc`
+   (gera `target\x86_64-pc-windows-msvc\release\xemonitor.exe`; a GUI é distribuída
+   separadamente — GTK4 no Windows ainda é fase 2b do roadmap).
 2. Prepare o WSL2 (**Alpine**/OpenRC padrão; Arch/systemd fallback) com o bridge:
    `setup_usb.bat` (attach CH340 via usbipd) + `scripts/install_bridge_service.sh`
    (detecta init e instala o serviço).
-3. Rode `run_bridge.bat` (USB attach → serviço do bridge → `xemonitor-gui.exe`),
-   ou apenas `xemonitor-gui.exe` com a config `server_mode=wsl` + `auto_start=true`.
+3. Rode `run_bridge.bat` (USB attach → serviço do bridge → `xemonitor.exe`),
+   ou apenas `xemonitor.exe --tcp 127.0.0.1:9000`.
 
-**Instalador Windows (wizard next-next-finish)**: `packaging/windows/xemonitor.iss`
-(Inno Setup) + `packaging/windows/install_windows.bat` instalam tudo (WSL2, usbipd,
-Alpine, bridge, binários em `%ProgramFiles%\XeMonitor`, config do GUI, tarefas
-agendadas) e iniciam o fluxo. Guia em [docs/windows-installer.md](docs/windows-installer.md).
+**Fluxo Windows (transição)**: `packaging/windows/install_windows.bat` instala tudo
+(WSL2, usbipd, Alpine, bridge, binários em `%ProgramFiles%\XeMonitor`, config do
+GUI, tarefas agendadas) e inicia o fluxo. Guia em
+[docs/windows-installer.md](docs/windows-installer.md). O instalador oficial será
+um **MSI WiX v5 com custom actions em C#** (sem nenhum `.cmd`) — plano e critérios
+de aceite em [docs/windows-installer-wix-plan.md](docs/windows-installer-wix-plan.md).
 
 ## Compilar
 
+Todo o runtime é **Rust** (workspace em `crates/`; `xemonitor-core` concentra o
+código compartilhado: paths, logger datado, serial crua via termios + DTR/RTS e
+detecção de idioma). O `make` apenas embrulha o Cargo:
+
 ```bash
-zig build              # exe (Windows) / binário Linux + bridge
-zig build bridge       # bridge Linux (WSL2)
-zig build test         # testes do app
-zig build test-bridge  # testes do bridge (Linux-only)
+make                    # cargo build --release — cliente + bridge + GUI
+make rust               # o mesmo (cargo build --release)
+make gui                # só a GUI (precisa dos pacotes de desenvolvimento do GTK4)
+make bridge             # só o bridge
+make test               # cargo test + integração entrypoint/serial/stdio
+make test-rust          # testes unitários + integração contra os binários Rust
+make test-integration   # serial direta via PTY + systemd-user/TCP isolado
+make test-vm            # VM Debian descartável: user/system + 2 reboots reais
+make install            # compila + instala em /usr/local/bin (sudo só na cópia)
+make install-gui        # só a GUI: compila + instala
+make install-bridge     # só o bridge: compila + instala
+make uninstall          # remove os binários de /usr/local/bin
+make clean              # apaga target/
 ```
 
-Requisito: **Zig 0.16.0** (Windows: `C:\zig\zig-x86_64-windows-0.16.0\`; WSL/CachyOS: 0.16.0). Dependência Zig: `serial` (ZigEmbeddedGroup), pinada via `build.zig.zon`.
+Ou direto com Cargo:
+
+```bash
+cargo build --release                              # os três binários (Linux/glibc)
+cargo build --release -p xemonitor --target x86_64-pc-windows-msvc   # cliente Windows
+cargo build --release --target x86_64-unknown-linux-musl -p xemonitor-bridge  # musl estático (miniroot Alpine/WSL)
+```
+
+### Dependências
+
+- **Rust** estável (o CI instala o stable via rustup; targets extra conforme a
+  necessidade: `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-musl`).
+- A serial é **termios** nativo (em `xemonitor-core`) — não precisa de
+  `libserialport` (o build Zig antigo exigia).
+- **Pacotes de desenvolvimento do GTK 4** + **`libdbus-1-dev`** (Linux, GUI +
+  bandeja/SNI) — o CI instala via apt; necessários para compilar a GUI.
+- Injetores de runtime (Linux): nenhum por padrão (`/dev/uinput` nativo);
+  `ydotool` (Wayland) / `xdotool` (X11) apenas como fallback.
 
 ## Uso
 
@@ -140,21 +186,25 @@ xemonitor --inject <uinput|ydotool|xdotool>  (injetor de teclado no Linux; padr�
 Exemplos:
 
 ```bash
-./zig-out/bin/xemonitor --port COM4
-./zig-out/bin/xemonitor --winapi
-./zig-out/bin/xemonitor --tcp 127.0.0.1:9000
-wsl python3 src/bridge.py | xemonitor --stdin
+xemonitor --port COM4                    # serial no Windows
+xemonitor --winapi                       # API serial nativa Win32
+xemonitor --tcp 127.0.0.1:9000           # lê de TCP (bridge no WSL)
+xemonitor-bridge --stdio | xemonitor --stdin   # modo pipe, sem TCP (WSL)
 ```
 
 ### Bridge
 
 ```
-bridge                  servidor TCP raw (porta padrão 9000)
-bridge -s <url>         servidor HTTP (ex.: http://0.0.0.0:8080)
-bridge -h               ajuda
+xemonitor-bridge                              # servidor TCP raw (porta padrão 9000)
+xemonitor-bridge --http [--http-port 9001]    # + HTTP/SSE (:9001, /stream, /latest, /health)
+xemonitor-bridge --device /dev/ttyUSB0 --baud 115200
+xemonitor-bridge --stdio                      # frames no stdout, logs no stderr (sem listeners)
+xemonitor-bridge --fake-scan 400              # scans simulados, nunca abre a serial
+xemonitor-bridge -h                           # ajuda
 ```
 
-O modo TCP aceita múltiplas conexões (o `xemonitor` reconecta a cada 2s).
+O modo TCP aceita múltiplas conexões (o `xemonitor` reconecta a cada 2s). DTR+RTS
+são acionados na serial (obrigatórios para o Honeywell 1900 em modo serial).
 
 ### Seleção de porta (ordem)
 
@@ -172,6 +222,13 @@ make test-integration  # serial direta via PTY + systemd-user/TCP isolado
 make test-vm           # VM Debian descartável: user/system + 2 reboots reais
 ```
 
+### Runtime (100% Rust desde a v0.8.17)
+
+O Zig foi totalmente substituído por Rust (v0.8.17): mesma CLI, mesmo protocolo,
+mesma saída de log — com handlers de conexão `poll()` sem vazamento, histórico via
+SSE e a GUI em GTK4. Diagnóstico do host bilíngue:
+`xemonitor-diagnose --check [--lang us|pt_br] --fix --test-serial`.
+
 O entrypoint persiste a fonte e o modo do serviço. Use
 `run_xemonitor start --source serial --device /dev/ttyUSB0` para serial direta,
 `--source tcp --user|--system|--external` para TCP e `--no-enable`/`--enable`
@@ -180,33 +237,36 @@ para controlar a persistência no boot.
 ## Release / versionamento
 
 - **Versionamento**: SemVer `v0.<recurso>.<correção>` — recurso novo aumenta o número do meio (`v0.1.0 → v0.2.0`); correção aumenta o último (`v0.2.0 → v0.2.1`).
-- Tags `v*` disparam o workflow `.github/workflows/release.yml`, que builda os binários **musl estático** (x86_64-linux, ReleaseSafe) + **`xemonitor-gui`** (x86_64-linux-gnu, SDL3 de fonte + dbus do sistema) e publica `xemonitor-linux-x86_64.tar.gz` na GitHub Release.
-- O binário musl estático roda tanto em sistemas glibc (Arch/CachyOS/Debian) quanto musl (Alpine) — um único artefato para host Linux e WSL Alpine.
+- Tags `v*` disparam o workflow `.github/workflows/release.yml`, que compila o release Rust
+  (cliente + bridge + GUI no ubuntu-22.04; cliente Windows com MSVC) e publica
+  `xemonitor-linux-x86_64.tar.gz` + `xemonitor-windows-x86_64.zip` na GitHub Release.
+- A GUI precisa de glibc (compilada no Ubuntu 22.04); o bridge também é empacotado como
+  **musl estático** (`x86_64-unknown-linux-musl`) dentro do miniroot Alpine para o WSL.
 - Releases: https://github.com/isaacangello/XeMonitor/releases
 
 ## Estrutura do projeto
 
 ```
-src/main.zig          → app principal (serial/TCP/stdin + injeção de teclado)
-src/bridge.zig        → bridge Linux/WSL2 (TCP raw :9000 e HTTP :8080)
-src/gui.zig           → GUI (SDL3 + dvui): janela + config + controle bridge/cliente (Windows: app principal)
-src/tray.zig          → bandeja (SNI/D-Bus no Linux; nativa Win32 no Windows)
-src/icon.zig          → ícone procedural da bandeja (barcode 24x24)
-src/i18n.zig          → i18n (us/pt_br) + t(comptime key) + formatInto
-src/uinput.zig        → injetor Linux nativo /dev/uinput
-src/paths.zig         → resolução do diretório central de config (Linux ~/.config, Windows %APPDATA%)
-src/bridge.py         → bridge Python legado (stdlib-only)
-src/index.html        → página embutida do modo HTTP do bridge
-assets/xemonitor.desktop → desktop entry (ícone da janela/menu, Wayland)
-build.zig             → build script (exe + bridge + gui + testes)
-install.sh            → instalador Linux (curl | bash)
+Cargo.toml            → workspace Rust (cliente + bridge + GUI + core)
+crates/xemonitor-core/ → compartilhado: paths, logger datado, serial crua (termios + DTR/RTS), detecção de idioma
+crates/xemonitor/      → cliente: modos serial/TCP/stdin + injeção uinput (Linux) / SendInput (Windows)
+crates/xemonitor-bridge/ → bridge: TCP raw :9000 + HTTP/SSE (:9001) + --stdio + fake-scan + index.html
+crates/xemonitor-gui/   → GUI (GTK4 + bandeja ksni): tema dark-amber, i18n, histórico com copiar/exportar/zerar,
+                          presets de leitores, reparo/fábrica, portas, ícone via app_id
+VERSION               → fonte única da versão (build.rs injeta em todos os binários)
+Makefile              → wrappers do cargo: all/rust/gui/bridge/test/install/uninstall/clean
+install.sh            → instalador Linux (curl | bash; padrão unit systemd de usuário + linger)
 uninstall.sh          → fonte do desinstalador Linux; empacotado no release como
-                        /usr/local/bin/xemonitor-uninstall (--purge remove config+logs)
-diagnose_xemonitor.sh → diagnóstico/auto-recuperação do host Linux (--check, --fix, --test-serial)
-.github/workflows/release.yml → CI/CD: tags v* → build musl + gui (ubuntu-22.04) → GitHub Release
-run_xemonitor.sh      → (Linux) serial direta ou TCP (user/system/external) + GUI
+                         /usr/local/bin/xemonitor-uninstall (--purge remove config+logs)
+assets/xemonitor.desktop → desktop entry (ícone da janela/menu, Wayland)
+assets/xemonitor.ico   → ícone do app (metadados do exe + embutido na GUI)
+diagnose_xemonitor.sh → diagnóstico/auto-recuperação do host Linux, bilíngue (--check, --fix, --test-serial)
+.github/workflows/release.yml → CI/CD: tags v* → build-linux + build-windows (Rust) → GitHub Release
+run_xemonitor         → (Linux) console de controle: run_xemonitor start|stop|status (instalado)
+run_xemonitor.sh      → (Linux) serial direta ou TCP (user/system/external) + GUI + --repair
 stop_xemonitor.sh     → (Linux) mata GUI + cliente + para o bridge
 status_xemonitor.sh   → (Linux) status serviço/GUI/cliente/serial + pasta de config
+xemonitor-autostart   → (Linux) entrada de autostart usada pelo .desktop
 run_bridge.bat        → USB attach + bridge (Alpine/Arch) + xemonitor + Bloco de Notas
 stop_bridge.bat       → encerra bridge + xemonitor
 status_bridge.bat     → status do serviço bridge + xemonitor
@@ -214,13 +274,15 @@ setup_usb.bat         → attach CH340 ao WSL via usbipd (auto-eleva)
 setup_wsl.sh          → setup udev + módulos usbip + wsl.conf (detecta Alpine/Arch)
 scripts/bridge_ctl.bat → controla o serviço do bridge no WSL (Alpine/OpenRC + Arch/systemd)
 scripts/install_bridge_service.sh → instala o serviço do bridge (detecta init: systemd/OpenRC)
+scripts/build_miniroot_rust.sh → compila o miniroot Alpine com o bridge Rust musl estático (Docker)
 scripts/install_autostart.bat     → tarefas agendadas (USB/bridge/GUI)
 scripts/uninstall_autostart.bat   → remove tarefas agendadas
 systemd/xemonitor-bridge.service  → unit systemd do bridge (sistema)
 systemd/xemonitor-gui.service     → unit systemd de usuário opcional do GUI
 openrc/xemonitor-bridge            → init script OpenRC do bridge (padrão no Alpine WSL)
-packaging/windows/                → instalador Windows: xemonitor.iss + install_windows.bat + start_*.cmd
-docs/windows-installer.md → guia do instalador Windows (wizard next-next-finish)
+packaging/windows/                → fluxo de transição: install_windows.bat + start_*.cmd + miniroot versionado
+docs/windows-installer.md → guia do instalador de transição
+docs/windows-installer-wix-plan.md → MSI WiX v5 planejado (custom actions C#, sem .cmd)
 TODO.md / AGENTS.md / CHANGELOG.md → plano / contexto / changelog
 ```
 
@@ -261,6 +323,6 @@ Grupo novo (`uucp`) vale após novo login — use `sg uucp -c '...'` na sessão 
 
 - [x] Teclado virtual no Windows (`SendInput`, validado com **scan físico real** no v0.5.0) e Linux (`uinput`/`ydotool`/`xdotool`, validado).
 - [x] Instalador Linux + workflow de Release (v0.1.0; tags v0.1.0–v0.5.0 publicadas).
-- [x] Instalador Windows (wizard next-next-finish) — `packaging/windows/` (Inno Setup + install_windows.bat); validado de ponta a ponta no v0.5.1 (UAC real, GUI em janela, feedback do scanner USB-Serial).
+- [x] Fluxo Windows (wizard, `packaging/windows/`) validado de ponta a ponta no v0.5.1 (UAC real, GUI em janela, feedback do scanner USB-Serial) — Inno Setup removido na v0.8.17; **MSI WiX v5 planejado** (docs/windows-installer-wix-plan.md).
 - [x] Migrar bridge do WSL de Arch/systemd → **Alpine/OpenRC** (v0.5.0; binário musl estático roda em ambos).
-- [x] Scan físico no Windows revalidado (v0.5.0, 2026-08-15) — causa raiz: bridge não acionava DTR/RTS; corrigido (`src/bridge.zig`).
+- [x] Scan físico no Windows revalidado (v0.5.0, 2026-08-15) — causa raiz: bridge não acionava DTR/RTS; corrigido (bridge Rust, `crates/xemonitor-bridge`).
