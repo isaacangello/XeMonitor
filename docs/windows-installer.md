@@ -1,113 +1,64 @@
-# Instalador Windows — instruções (wizard next-next-finish)
+# Instalador Windows — estado atual e plano
 
-> Status: **implementado no v0.5.1** (`packaging/windows/`). O instalador real
-> (rodar o `XeMonitor-0.5.1-setup.exe` num PC com o fluxo limpo) é validado de
-> ponta a ponta nesta versão: UAC real, progresso visível do WSL, GUI em janela
-> (sem terminal) e feedback do scanner USB-Serial.
+> Status: **Inno Setup removido na v0.8.17**. O instalador oficial do Windows
+> será um **MSI WiX v5** com custom actions em C#/DTF e **nenhum `.cmd`** —
+> plano completo, arquitetura e critérios de aceite em
+> [`windows-installer-wix-plan.md`](windows-installer-wix-plan.md).
+>
+> Até o MSI existir, o deploy no Windows continua pelo **fluxo de transição**
+> descrito abaixo (`packaging/windows/install_windows.bat`), que é o mesmo
+> caminho que o WiX vai absorver.
 
-## Objetivo
+## Situação hoje
 
-Empacotar `xemonitor-gui.exe` (+ `xemonitor.exe`, bridge e scripts de apoio)
-num instalador que o usuário roda e conclui em três cliques, sem
-console/PowerShell manual. Ao terminar, deve deixar o fluxo pronto para
-escanear:
+| Item | Estado |
+|---|---|
+| Cliente Windows (`xemonitor.exe`, `SendInput`) | ✅ **Rust nativo**, buildado pelo CI (`windows-latest`, `-p xemonitor --target x86_64-pc-windows-msvc`) e publicado como `xemonitor-windows-x86_64.zip` desde a v0.8.16 |
+| Bridge (leitor serial no WSL) | ✅ Rust, dentro do **miniroot** Alpine/OpenRC (`packaging/windows/miniroots/alpine-bridge-*.tar.gz`) |
+| Deploy transição | `packaging/windows/install_windows.bat` (auto-eleva) + `start_*.cmd` + `scripts/bridge_ctl.bat` |
+| GUI Windows nativa | ⏳ fase 2b (a GUI atual é GTK4/Linux; no Windows o app principal é o cliente + bandeja Win32) |
+| Instalador MSI | ⏳ WiX v5 + custom actions C# (depende de .NET SDK 8 + `dotnet tool install -g wix`) |
 
-1. `xemonitor-gui.exe` (app principal, janela + bandeja — **subsystem GUI**, sem
-   terminal) e `xemonitor.exe` instalados em `C:\Program Files\XeMonitor\`.
-2. WSL2 + usbipd + distro **Alpine** (padrão; Arch fallback) com o serviço do
-   bridge instalado e iniciado (`/usr/local/bin/xemonitor-bridge`).
-3. Config do GUI em `%APPDATA%\xemonitor\xemonitor-gui.conf`
-   (`server_mode=wsl`, `auto_start=true`, `tray_enabled=true`, `lang=pt_br`).
-4. Tarefas agendadas de logon (espelho de `scripts/install_autostart.bat`):
-   - `XeMonitor-USB-Attach` (logon, `/rl HIGHEST`) — `usbipd attach` do CH340;
-   - `XeMonitor-Bridge` (logon, +30s) — `bridge_ctl.bat enable`;
-   - `XeMonitor-App` (logon, +45s, `/rl LIMITED`) — `start_xemonitor.cmd`
-     (roda o `xemonitor-gui.exe`; não elevado p/ UIPI).
-5. Atalho no menu Iniciar (`XeMonitor`) e desktop (opcional).
-6. **Scanner USB-Serial conectado** — o instalador roda o `setup_usb.bat`
-   (bind/attach do CH340 via usbipd) e avisa claramente se o Honeywell 1900
-   USB-SERIAL não for detectado (`/dev/ttyUSB0` no WSL).
+## Fluxo de transição (`packaging/windows/`)
 
-## Arquivos do pacote (`packaging/windows/`)
+O `install_windows.bat` faz, em um console elevado e visível:
 
-- **`xemonitor.iss`** (Inno Setup): `AppVersion=0.5.1`,
-  `MyAppExeName=xemonitor-gui.exe`. `[Files]` instala os binários Windows
-  (`xemonitor-gui.exe`, `xemonitor.exe`), o bridge Linux (`zig-out/bin/bridge`),
-  `setup_wsl.sh`, `openrc/xemonitor-bridge`, `systemd/xemonitor-bridge.service`,
-  os scripts (`bridge_ctl.bat`, `install_bridge_service.sh`,
-  `install_autostart.bat`, `uninstall_autostart.bat`) e os helpers
-  (`install_windows.bat`, `start_bridge.cmd`, `start_xemonitor.cmd`).
-  `[Run]`: roda `install_windows.bat` (**elevado + visível**, com `/silent` para
-  suprimir os `pause`) e depois inicia o GUI com `runascurrentuser nowait`
-  (integridade **Média**, evita bloqueio UIPI do SendInput).
-  `[UninstallRun]`: `uninstall_autostart.bat`.
-- **`install_windows.bat`**: instalador completo (auto-eleva via UAC):
-  1. WSL2 (`wsl --status` / `--update`; instala com `--no-distribution` se faltar);
-  2. usbipd-win (via `winget install usbipd`, fallback `C:\Program Files\usbipd-win\`);
-  3. distro WSL (detecta Alpine → Arch; instala Alpine com
-     `wsl --install -d Alpine --no-launch` se faltar);
-  4. bridge: `setup_wsl.sh` + copia o binário para `/usr/local/bin/xemonitor-bridge`
-     + copia o **init script** `openrc/xemonitor-bridge` (e a unit systemd) para o
-     WSL + instala o serviço (OpenRC no Alpine / systemd no Arch);
-  5. binários Windows para `%ProgramFiles%\XeMonitor`;
-  5b. `xemonitor-gui.conf` em `%APPDATA%\xemonitor`;
-  6. tarefas agendadas (`install_autostart.bat` ou fallback schtasks);
-  7. inicia o bridge + roda `setup_usb.bat` (attach CH340) + verifica e avisa
-     se o scanner USB-Serial está conectado. O GUI **não** é lançado daqui
-     (evita elevação) — o `[Run]` do Inno faz isso depois, sem elevar.
-- **`start_xemonitor.cmd` / `start_bridge.cmd`**: wrappers das tarefas
-  agendadas; redirecionam stdout/stderr para `%APPDATA%\xemonitor\*.task.log`
-  (a saída da sessão de tarefa corrompe bytes UTF-8).
+1. WSL2 (`wsl --status` / `--update`; instala com `--no-distribution` se faltar);
+2. usbipd-win (via `winget install usbipd`, fallback `C:\Program Files\usbipd-win\`);
+3. distro WSL (detecta Alpine → Arch; instala Alpine com
+   `wsl --install -d Alpine --no-launch` se faltar);
+4. bridge: `setup_wsl.sh` + binário Rust para `/usr/local/bin/xemonitor-bridge`
+   + init script `openrc/xemonitor-bridge` (e a unit systemd) + serviço
+   (OpenRC no Alpine / systemd no Arch);
+5. binários Windows para `%ProgramFiles%\XeMonitor`;
+6. `xemonitor-gui.conf` em `%APPDATA%\xemonitor`
+   (`server_mode=wsl`, `auto_start=true`, `lang=` detectado);
+7. tarefas agendadas de logon (`XeMonitor-USB-Attach`, `XeMonitor-Bridge`,
+   `XeMonitor-App` em `/rl LIMITED` — não elevado por causa do UIPI);
+8. `setup_usb.bat` (bind/attach do CH340) + verificação do `/dev/ttyUSB0`.
 
-## Compilação (no Windows)
+`bridge_ctl.bat` sobrevive como **ferramenta manual de console** e **não** é
+invocado pelo instalador futuro.
 
-```cmd
-rem 1. precisa do Zig 0.16 e do Inno Setup instalado
-zig build                 rem (Debug; xemonitor.exe + bridge Linux)
-zig build gui -Doptimize=ReleaseSafe   rem precisa do patch sdl3 (ver abaixo)
-powershell -ExecutionPolicy Bypass -File scripts\patch_sdl3_release.ps1
-zig build gui -Doptimize=ReleaseSafe
-iscc packaging\windows\xemonitor.iss
-```
+## Lembretes que valem para os dois caminhos
 
-> **Bug translate-c (Zig 0.16, issue #327):** `zig build gui -Doptimize=ReleaseSafe`
-> no Windows falha com "unused local constant" no `sdl3-c.zig` gerado
-> (`extern_local_wcscat_s`/`extern_local_wcscpy_s`). Rodar
-> `scripts/patch_sdl3_release.ps1` (idempotente) aplica o workaround no cache
-> antes do build ReleaseSafe do GUI.
+- **UIPI**: cliente e editor-alvo devem rodar **não elevados**; o instalador
+  pede admin para Program Files/tarefas, mas a injeção (`SendInput`) precisa
+  de integridade Média.
+- **Pasta de config**: `%APPDATA%\xemonitor`
+  (`crates/xemonitor-core/src/paths.rs`); logs datados `xemonitor-YYYY-MM-DD.log`.
+- **DTR/RTS obrigatórios**: o Honeywell 1900 em modo serial só transmite com
+  DTR+RTS ativos — o bridge aciona ambos com `ioctl(TIOCMBIS)` após o
+  `tcsetattr` (`crates/xemonitor-bridge/src/main.rs`). Sem isso a leitura em
+  `/dev/ttyUSB0` fica em zero bytes.
+- **Driver CH340 no Windows quebrado** (erro 31): por isso o fluxo usa o
+  bridge TCP no WSL — o Windows não acessa a serial diretamente.
+- **Idioma**: `lang=` explícito vence; sem ele, detecção do ambiente
+  (`pt*` → `pt_br`, resto → `us`). No MSI isso será
+  `CultureInfo.CurrentUICulture` na custom action `WriteConf`.
 
-Gera `dist\XeMonitor-0.5.1-setup.exe`.
+## Próximo passo
 
-## Checklist para validar o instalador real
-
-1. Compilar o `.iss` (Inno Setup) num PC com o Inno instalado.
-2. Rodar o wizard **Next → Next → Finish** (pede admin para Program Files/tarefas).
-3. Observar o **console visível** com o progresso `[1/7]..[7c]` (WSL/usbipd/Alpine
-   + attach USB + verificação do scanner).
-4. Confirmar: binários em `%ProgramFiles%\XeMonitor`, config em `%APPDATA%\xemonitor`,
-   tarefas criadas, bridge ativo no WSL, GUI aberto **em janela** (sem terminal)
-   e cliente conectado.
-5. Confirmar o feedback do scanner: `[OK] Scanner USB-Serial detectado` ou o
-   aviso `[IMPORTANTE] Scanner USB-Serial NAO detectado` com instruções.
-6. Escanear um código no Bloco de Notas (com o fluxo serial funcionando).
-
-## Lembretes importantes
-
-- **UIPI**: xemonitor/gui e o editor-alvo devem rodar **não elevados**. O
-  instalador pede admin, mas a tarefa `XeMonitor-App` usa `/rl LIMITED`, o
-  `install_windows.bat` **não** lança o GUI (evita processo elevado) e o
-  `[Run]` do GUI usa `runascurrentuser` — não elevar a injeção.
-- **Pasta de config**: o app usa `%APPDATA%\xemonitor` (ver `src/paths.zig`); o
-  instalador grava o `xemonitor-gui.conf` e os wrappers criam a pasta se faltar.
-- Bridge continua no WSL (Alpine/OpenRC padrão; Arch/systemd fallback); o
-  instalador **não** roda o bridge no Windows — apenas o serviço no WSL.
-- O driver CH340 no Windows permanece quebrado (erro 31); por isso todo o
-  fluxo usa o bridge TCP no WSL (não há acesso serial direto no Windows).
-- **DTR/RTS**: o Honeywell 1900 em modo serial só transmite com DTR+RTS ativos.
-  O bridge aciona ambos (`ioctl(TIOCMBIS)` em `src/bridge.zig`); se o scan não
-  chegar, verifique se o binário instalado em `/usr/local/bin/xemonitor-bridge`
-  é o atualizado (recompilar com `zig build` e reinstalar).
-- **Scanner USB-Serial**: o Honeywell 1900 deve estar conectado via adaptador
-  CH340 (USB-SERIAL) para o fluxo funcionar. O GUI (modo `wsl`) avisa na barra
-  de status quando o `/dev/ttyUSB0` não está presente e o `bridge_ctl.bat dev`
-  testa a presença do dispositivo.
+Ver [`windows-installer-wix-plan.md`](windows-installer-wix-plan.md): fontes em
+`packaging/windows/wix/`, custom actions (import da distro, tarefa de attach,
+gravação do conf, desinstalação) e os critérios de aceite.

@@ -1,7 +1,7 @@
 # AGENTS.md — Contexto para o assistente (XeMonitor)
 
 ## Projeto
-**XeMonitor** — aplicação Zig que lê códigos de barras de um scanner Honeywell 1900 (Granit) via **CH340 (USB-SERIAL)** e injeta o texto como teclado no Windows via **`SendInput` nativo (Win32)**.
+**XeMonitor** — aplicação **Rust** (100% do runtime desde a v0.8.17) que lê códigos de barras de um scanner Honeywell 1900 (Granit) via **CH340 (USB-SERIAL)** e injeta o texto como teclado no Windows via **`SendInput` nativo (Win32)**.
 
 > Importante: o alvo é o scanner **USB-SERIAL**. Scanners USB-HID já funcionam como teclado nativo no Gerenciador de Dispositivos e **não** fazem parte do fluxo.
 
@@ -69,12 +69,13 @@ scripts/uninstall_autostart.bat   → remove as tarefas agendadas
 systemd/xemonitor-bridge.service  → unit systemd do bridge (sistema)
 systemd/xemonitor-gui.service     → unit systemd de usuário opcional do GUI (autostart é o padrão)
 openrc/xemonitor-bridge            → init script OpenRC do bridge (padrão no Alpine WSL)
-packaging/windows/                → instalador Windows: xemonitor.iss (Inno Setup) + install_windows.bat + build_installer.bat + start_bridge.cmd + start_xemonitor.cmd
+packaging/windows/                → deploy Windows: install_windows.bat + start_bridge.cmd + start_xemonitor.cmd (fluxo de transição; Inno/ISCC REMOVIDOS na v0.8.17) + miniroots versionados do bridge
 packaging/windows/udev/           → regra udev CH340 (60-persistent-serial.rules; arquivo separado, copiado via DrvFS)
+packaging/windows/wix/            → (planejado) fontes do instalador MSI WiX v5 + custom actions C# (DTF) — ver docs/windows-installer-wix-plan.md
 install.sh                        → instalador Linux (curl | bash): release + udev + grupos + serviço
 uninstall.sh                      → fonte do desinstalador Linux (--purge remove config+logs);
                                     empacotado no release como /usr/local/bin/xemonitor-uninstall
-.github/workflows/release.yml     → CI/CD: tags v* → **build-linux** (ubuntu-22.04, musl ReleaseSafe) + **build-windows** (windows-latest, Inno Setup/ISCC) → **release job** agrega artefatos → GitHub Release
+.github/workflows/release.yml     → CI/CD: tags v* → **build-linux** (ubuntu-22.04, Rust estável: cliente + bridge + GUI GTK4) + **build-windows** (windows-latest, Rust msvc: só o cliente em zip) → **release job** agrega artefatos → GitHub Release
 TODO.md               → plano/checklist da sessão atual
 .checkpoint.md        → diário de sessão (contexto + pendências)
 CHANGELOG.md          → changelog
@@ -97,17 +98,19 @@ CHANGELOG.md          → changelog
   (`XEMONITOR_VERSION`/`XEMONITOR_BRIDGE_VERSION`). NUNCA bumpar versão
   editando binários/iss/bat/CI — são derivados.
 - `xemonitor --version` / título da janela do GUI mostram a versão.
-- Instalador: `xemonitor.iss` recebe a versão via `ISCC /DMyAppVersion=<ver>`
-  (o ISPP **não** expande `#include` de texto puro — NÃO use `#include` p/
-  isso). Helper local: `packaging\windows\build_installer.bat` lê `VERSION`
-  e chama o ISCC. CI: `release.yml` usa `$(cat VERSION)` / `Get-Content VERSION`.
+- Instalador Windows será o **MSI WiX v5** (`packaging/windows/wix/`): a versão
+  entra como propriedade `-d version=<VERSION>` no `wix build` (WiX v5 é
+  cross-platform; as custom actions C#/DTF referenciam assemblies do Windows,
+  por isso o build do .msi fica no job Windows). CI: `release.yml` usa
+  `$(cat VERSION)` / `Get-Content VERSION`. **NUNCA** bumpar versão editando
+  binários/iss/bat/CI — são todos derivados do `VERSION`.
 - `Cargo.toml` (workspace) usa placeholder `0.0.0` — a versão real vem do
   `VERSION` via `build.rs`. Ver `docs/bridge-versioning.md`.
 
 ## Roadmap (visão geral)
 1. ✅ **xemonitor como teclado nos dois SO** — Windows: `SendInput` (validado com **scan físico real** no v0.5.0 — ver fix DTR/RTS abaixo); Linux: uinput/ydotool (validado no CachyOS).
 2. ✅ **Migrar bridge WSL de Arch/systemd → Alpine/OpenRC** (menos recursos) — feito e validado no v0.5.0 (`openrc/xemonitor-bridge` + `bridge_ctl.bat`); Arch mantido como fallback.
-3. ✅ **Instalador Windows** — `packaging/windows/xemonitor.iss` (Inno Setup, next-next-finish) + `install_windows.bat`; GUI como app principal (validado no v0.5.1). v0.6.0: modo Reparo, ch341 automático, GUI via tarefa LIMITED, diagnose empacotado.
+3. ✅ **Instalador Windows (Inno)** — `install_windows.bat` (next-next-finish) validado no v0.5.1; Inno/ISCC **removidos** na v0.8.17. ⏳ **MSI WiX v5 + custom actions C#/DTF, sem nenhum `.cmd`** — plano e critérios de aceite em `docs/windows-installer-wix-plan.md` (depende do .NET SDK 8 + `dotnet tool install -g wix`).
 4. ✅ **Instalador Linux**: `curl -LsSf https://raw.githubusercontent.com/isaacangello/XeMonitor/main/install.sh | bash` (feito; tags v0.1.0 a v0.5.0 publicadas). **v0.8.0**: install.sh 1.4.0 com autodetect de device, detecção de sessão/libc, install do injetor, banner logout, status real, `--client-only`/`--bridge-only`, driver/kernel check, DTR/RTS confirm, diagnose no tarball, askpass sem polkit, GUI detecta system vs user unit.
 5. ⏳ **v0.8.0 release** (validação CachyOS + tag + release)
 6. ⏳ **WSL2 + Docker** — TODOs pós-v0.8.0
@@ -176,7 +179,7 @@ wsl -d Alpine -u root systemctl status docker
 
 ### CI/CD (GitHub Actions)
 - **build-linux**: `ubuntu-22.04` → Rust stable → `cargo build --release` (cliente + bridge + GUI GTK4) → `xemonitor-linux-x86_64.tar.gz` + sha256
-- **build-windows**: `windows-latest` → Inno Setup + miniroot commitado → `XeMonitor-*-setup.exe` (cliente Windows nativo em Rust = fase 2)
+- **build-windows**: `windows-latest` → Rust estável (`-p xemonitor --target x86_64-pc-windows-msvc`) → `xemonitor-windows-x86_64.zip` (cliente Windows nativo em Rust, já ativo). Instalador **.msi via WiX v5** = fase planejada (docs/windows-installer-wix-plan.md).
 - **release**: `needs: [build-linux, build-windows]` → `ubuntu-22.04` → baixa artifacts → `softprops/action-gh-release@v2` → publica release com ambos artefatos
 
 ## Convenções / avisos
