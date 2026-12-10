@@ -50,6 +50,7 @@ tests/test_serial_direct.py → serial direta via PTY, sem injeção física (--
 tests/test_vm_reboot.py → VM Debian descartável: user/system, exclusão mútua e 2 reboots reais
 VERSION               → FONTE ÚNICA da versão (uma linha, ex. 0.8.1). Bumpar = editar este + assets/xemonitor.rc.
 docs/KNOWN_ISSUES.md  → problemas já diagnosticados/resolvidos (LEIA antes de "corrigir" um sintoma)
+ docs/windows-build.md → build do cliente Windows nesta máquina (rustup gnu + GCC msys2; PATH do ucrt64 é obrigatório)
 README.md             → README em inglês (padrão do GitHub; link p/ português)
 README.pt-BR.md       → README em português (link p/ inglês)
 docs/windows-installer.md → instruções do instalador Windows (wizard next-next-finish)

@@ -20,7 +20,7 @@ plano B (plugins de serviço/tarefa; `makensis` roda no Linux).
 ## Pacote (Fontes do MSI)
 | Arquivo | Destino |
 |---|---|
-| `dist/xemonitor.exe` (cliente Rust, SendInput) | `{app}` |
+| `target/release/xemonitor.exe` (cliente Rust, SendInput — build local, ver `windows-build.md`) | `{app}` |
 | `packaging/windows/miniroots/alpine-bridge-current.tar.gz` (bridge Rust musl no WSL) | `{app}\miniroots` |
 | `openrc/xemonitor-bridge`, `systemd/xemonitor-bridge.service` | `{app}` (p/ o import no WSL) |
 | `scripts/bridge_ctl.bat` | `{app}\scripts` (console manual) |
@@ -37,13 +37,17 @@ plano B (plugins de serviço/tarefa; `makensis` roda no Linux).
    via `schtasks /create ... /sc onlogon` **a partir do C#**
    (ou Task Scheduler COM interop — sem cmd visível).
 3. **WriteConf** (deferred): grava
-   `%APPDATA%\xemonitor\xemonitor-gui.conf` com
-   `server_mode=wsl`, `tcp_port=9000`, `http_port=9001`,
+   `%APPDATA%\xemonitor\xemonitor-gui.conf` com as chaves que o cliente
+   realmente lê (`read_conf` em `crates/xemonitor-gui/src/main.rs`):
+   `tcp_host=127.0.0.1`, `tcp_port=9000`, `http_port=9001`,
    `client_path={app}\xemonitor.exe`, `auto_start=true`,
    `lang=` — detecção automática: `CultureInfo.CurrentUICulture`;
    `pt-BR` → `pt_br`, qualquer outro → `us`. Um `lang=` válido já
    existente é preservado (update-or-append). Em sistemas em inglês o
    XeMonitor instala em inglês por padrão.
+   NOTA: `server_mode=wsl`/`tray_enabled` (plano original de 2026-12-07)
+   **não** são lidos pelo código atual — a GUI ignora chaves desconhecidas
+   sem descartá-las; só as escreva se um recurso voltar a usá-las.
 4. **RemoveAll** (uninstall): para o cliente (taskkill), remove tarefa,
    `wsl --unregister XeMonitor` **com prompt de confirmação**
    (só se o usuário marcar a checkbox "remover dados do leitor no WSL").
