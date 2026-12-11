@@ -20,9 +20,19 @@ use gtk4::{
 
 const APP_ID: &str = "io.github.isaacangello.XeMonitor";
 const APP_VERSION: &str = env!("XEMONITOR_VERSION");
+// Linux: o .ico (gdk-pixbuf do Linux o decodifica; comportamento histórico).
+// Windows: o PNG 256x256 extraído do mesmo .ico — o GTK4 do Windows (msys2)
+// NÃO tem loader de .ico e o ícone não aparece na janela/tarefa
+// (sintoma real 2026-12-11: "[warn] icon decode: Compressed icons ...").
+#[cfg(unix)]
 const ICON_BYTES: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../assets/xemonitor.ico"
+));
+#[cfg(windows)]
+const ICON_BYTES: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/xemonitor.png"
 ));
 
 // ---------------------------------------------------------------- tema
@@ -104,11 +114,17 @@ fn apply_theme() {
 /// tarefas/título casa o **app_id** da janela com um .desktop de mesmo
 /// nome — instalamos o alias `io.github.isaacangello.XeMonitor.desktop`.
 fn install_app_icon() {
-    let home = std::path::PathBuf::from(
-        std::env::var("HOME").unwrap_or_else(|_| ".".into()),
-    );
+    // Base dos ícones: Linux mantém ~/.local/share/icons (histórico, intacto);
+    // Windows usa a pasta central do app (%APPDATA%\xemonitor\icons) — HOME não
+    // existe lá e o fallback "." sujava o cwd do usuário.
+    let base = if cfg!(unix) {
+        std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+            .join(".local/share/icons")
+    } else {
+        xemonitor_core::paths::config_dir().join("icons")
+    };
     let app = "xemonitor";
-    let dir = home.join(".local/share/icons/hicolor/256x256/apps");
+    let dir = base.join("hicolor/256x256/apps");
     let png = dir.join(format!("{app}.png"));
     if !(std::fs::create_dir_all(&dir).is_ok() && png.exists()) {
         match gtk4::gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(ICON_BYTES)) {
@@ -118,20 +134,23 @@ fn install_app_icon() {
             Err(e) => eprintln!("[warn] icon decode: {e}"),
         }
     }
-    // Alias .desktop pelo app_id (taskbar/título no Wayland).
-    let apps_dir = home.join(".local/share/applications");
-    if std::fs::create_dir_all(&apps_dir).is_ok() {
-        let alias = apps_dir.join("io.github.isaacangello.XeMonitor.desktop");
-        if !alias.exists() {
-            let _ = std::fs::write(
-                &alias,
-                "[Desktop Entry]\nType=Application\nName=XeMonitor\nIcon=xemonitor\nExec=xemonitor-gui\n",
-            );
+    // Alias .desktop pelo app_id (taskbar/título no Wayland) — só faz sentido
+    // em desktop Linux; no Windows não existe menu de aplicativos.
+    #[cfg(unix)]
+    {
+        let apps_dir = base.join("../applications");
+        if std::fs::create_dir_all(&apps_dir).is_ok() {
+            let alias = apps_dir.join("io.github.isaacangello.XeMonitor.desktop");
+            if !alias.exists() {
+                let _ = std::fs::write(
+                    &alias,
+                    "[Desktop Entry]\nType=Application\nName=XeMonitor\nIcon=xemonitor\nExec=xemonitor-gui\n",
+                );
+            }
         }
     }
     let icons = gtk4::IconTheme::default();
-    let path = home.join(".local/share/icons");
-    icons.add_search_path(&path);
+    icons.add_search_path(&base);
 }
 
 // ---------------------------------------------------------------- i18n
@@ -848,6 +867,8 @@ enum Msg {
 }
 
 // ---- bandeja (SNI via ksni; ícone = hicolor/xemonitor instalado no start)
+// Unix-only: no Windows a GUI é janela-only (bandeja Win32 = fase 2b).
+#[cfg(unix)]
 struct TrayMenu {
     tx: std::sync::mpsc::Sender<Msg>,
     show: String,
@@ -858,6 +879,7 @@ struct TrayMenu {
     quit: String,
 }
 
+#[cfg(unix)]
 impl ksni::Tray for TrayMenu {
     fn id(&self) -> String {
         "xemonitor".into()
@@ -1165,7 +1187,8 @@ fn build_ui(app: &Application) {
         });
     }
 
-    // ---- bandeja em thread própria (ksni bloqueia)
+    // ---- bandeja em thread própria (ksni bloqueia) — Unix-only
+    #[cfg(unix)]
     {
         let tx_tray = tx.clone();
         let t_tr = Arc::clone(&t);
