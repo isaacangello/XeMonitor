@@ -176,3 +176,12 @@ cargo test
 
 ---
 Session exported at: 2026-12-11 (branch rust-migration)
+
+Export oficial do OpenCode (sanitizado, 3621 mensagens):
+`sessions/session-20261211-opencode-export.json`
+
+Importar no Linux:
+
+```bash
+opencode session import sessions/session-20261211-opencode-export.json
+```
