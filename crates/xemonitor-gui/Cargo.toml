@@ -12,7 +12,17 @@ path = "src/main.rs"
 xemonitor-core = { path = "../xemonitor-core" }
 gtk4 = "0.9"
 libc = "0.2"
-# bandeja SNI via D-Bus: só existe no Linux. No Windows a GUI é janela-only
-# (a bandeja nativa Win32 é a fase 2b — ver docs/windows-installer-wix-plan.md).
+# bandeja SNI via D-Bus: só existe no Linux. No Windows a bandeja é a nativa
+# Win32 (src/tray_win.rs) via windows-sys — ver docs/windows-installer-wix-plan.md.
 [target.'cfg(unix)'.dependencies]
 ksni = "0.2"
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

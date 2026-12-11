@@ -8,7 +8,25 @@
 //! i18n: t(key) us/pt_br via lang= da conf (dono: entrypoint).
 //! Conf: SOMENTE LEITURA (anti-drift KNOWN_ISSUES #37).
 
+// Janela sem console no Windows: sem isso o Rust compila como *console
+// subsystem* e abre um terminal atrás da GUI (sintoma real 2026-12-11).
+// No Linux o atributo é ignorado — a GUI continua exatamente igual.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::io::{ErrorKind, Read, Write};
+
+// Decoração NATIVA do Windows (barra de título + minimizar/maximizar/fechar
+// nos tamanhos do sistema). Sem isso o GTK4 desenha a própria decoração (CSD)
+// e os botões ficam gigantes ao lado dos do Windows (sintoma real 2026-12-11).
+// Tem de ser definido ANTES de o GTK inicializar — por isso em main(), não em
+// apply_theme(). No Linux não existe CSD/SSD assim: fica como está.
+#[cfg(windows)]
+fn use_native_window_decorations() {
+    // SAFETY: processo single-threaded neste ponto (main, antes do gtk::init).
+    unsafe {
+        std::env::set_var("GTK_CSD", "0");
+    }
+}
 use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
 
@@ -35,12 +53,33 @@ const ICON_BYTES: &[u8] = include_bytes!(concat!(
     "/../../assets/xemonitor.png"
 ));
 
+// Bandeja nativa do Windows (Shell_NotifyIcon) — par da ksni do Linux.
+#[cfg(windows)]
+mod tray_win;
+
+/// Canal para pedir à bandeja nativa que se remova antes de sair (sem isso o
+/// ícone fica "fantasma" na bandeja do Windows até o próximo hover).
+#[cfg(windows)]
+static TRAY_STOP: std::sync::OnceLock<std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(windows)]
+fn stop_tray() {
+    if let Some(m) = TRAY_STOP.get() {
+        if let Ok(g) = m.lock() {
+            if let Some(tx) = g.as_ref() {
+                let _ = tx.send(());
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- tema
 
 /// Tema dark-amber (tokens do PVZ2 Gardendless com acentos TROCADOS para a
 /// família DOURADA do ícone do app — pedido do usuário 2026-12-06). GTK4 CSS
 /// não suporta box-shadow/transition/letter-spacing — adaptado.
-const THEME_CSS: &str = r#"
+const THEME_CSS_DARK: &str = r#"
 window.root, window.dialog-root {
   background:
     radial-gradient(circle at 50% -10%, alpha(#d8942f, 0.18), transparent 42%),
@@ -95,11 +134,146 @@ checkbutton { color: #cfc7b2; font-size: 12px; }
 textview { background: alpha(#0c0a05, 0.55); color: #ece2c8; font-family: monospace; font-size: 12px; }
 textview text { background: transparent; color: #ece2c8; }
 scrolledwindow { border: 1px solid alpha(#f4c65d, 0.16); border-radius: 10px; background: alpha(#0c0a05, 0.55); }
+/* Botões da decoração (minimizar/maximizar/fechar) NÃO são nossos botões:
+   sem isto eles herdam o `button { min-height: 40px }` acima e ficam
+   gigantes ao lado dos botões do Windows. */
+windowcontrols button, .titlebutton {
+  min-height: 0; min-width: 0; padding: 3px 6px; margin: 3px 2px;
+  border-radius: 6px; border: 1px solid transparent; background: transparent;
+  font-weight: 400;
+}
+windowcontrols button:hover, .titlebutton:hover { border-color: alpha(#f4c65d, 0.35); background: alpha(#f4c65d, 0.10); }
 "#;
 
+/// Par claro do dark-amber: mesma família dourada, agora sobre marfim.
+/// Existe porque a GUI passou a **seguir o tema do sistema** (2026-12-11) —
+/// no Windows claro a Janela escura aparecia "fora de lugar".
+const THEME_CSS_LIGHT: &str = r#"
+window.root, window.dialog-root {
+  background:
+    radial-gradient(circle at 50% -10%, alpha(#d8942f, 0.14), transparent 45%),
+    linear-gradient(155deg, #fdf9ef, #f4ecdc);
+  color: #2a2110;
+}
+.panel {
+  margin: 0 0 14px;
+  padding: 16px 18px;
+  border: 1px solid alpha(#a9762a, 0.30);
+  border-radius: 16px;
+  background:
+    linear-gradient(145deg, alpha(#fffdf7, 0.90), alpha(#f6eeda, 0.94));
+}
+.panel-title { font-size: 17px; font-weight: 700; color: #241a06; }
+.panel-hint  { font-size: 12px; color: #6a5c3f; }
+.subtitle    { font-size: 11px; color: #6a5c3f; }
+.status      { font-size: 13px; color: #6a5c3f; }
+.status-ok   { color: #8a5a06; }
+.status-warn { color: #a4600a; }
+.status-err  { color: #a3322a; }
+.chip {
+  font-family: monospace; font-size: 11px; color: #4a3a18;
+  padding: 1px 6px; border: 1px solid alpha(#a9762a, 0.30);
+  border-radius: 5px; background: alpha(#a9762a, 0.08);
+}
+button {
+  min-height: 40px; padding: 0 14px; border-radius: 10px;
+  border: 1px solid alpha(#a9762a, 0.45);
+  background: alpha(#fffaf0, 0.95); color: #2a2110;
+  font-weight: 700; font-size: 12px;
+}
+button:hover { border-color: #b8873a; }
+button.primary {
+  border-color: #c08a1e;
+  background: linear-gradient(180deg, #e8b94e, #cf9524);
+  color: #241b06;
+}
+button.lime {
+  border-color: alpha(#a9762a, 0.50);
+  background: alpha(#f0c674, 0.28);
+  color: #4a3208;
+}
+entry {
+  min-height: 38px; padding: 0 12px; border-radius: 10px;
+  border: 1px solid alpha(#a9762a, 0.45);
+  background: alpha(#fffdf6, 0.95); color: #2a2110;
+}
+entry:focus-within { border-color: #b8873a; }
+combobox button { min-height: 36px; }
+checkbutton { color: #4a3a18; font-size: 12px; }
+textview { background: alpha(#fffdf6, 0.88); color: #3a2d12; font-family: monospace; font-size: 12px; }
+textview text { background: transparent; color: #3a2d12; }
+scrolledwindow { border: 1px solid alpha(#a9762a, 0.30); border-radius: 10px; background: alpha(#fffdf6, 0.88); }
+/* Decoração (minimizar/maximizar/fechar): tamanho natural, não 40px. */
+windowcontrols button, .titlebutton {
+  min-height: 0; min-width: 0; padding: 3px 6px; margin: 3px 2px;
+  border-radius: 6px; border: 1px solid transparent; background: transparent;
+  font-weight: 400;
+}
+windowcontrols button:hover, .titlebutton:hover { border-color: alpha(#a9762a, 0.45); background: alpha(#f0c674, 0.25); }
+"#;
+
+/// O sistema prefere escuro? True quando não der para saber (nosso tema
+/// histórico é o escuro — melhor o padrão conhecido que uma telabranca
+/// inesperada).
+///
+/// - Linux: pergunta ao próprio GTK (`gtk-application-prefer-dark-theme`),
+///   que já reflete o portal do Wayland/`color-scheme`;
+/// - Windows: lê `AppsUseLightTheme` do registro (1 = claro, 0/ausente = escuro).
+#[cfg(unix)]
+fn prefers_dark() -> bool {
+    if let Some(s) = gtk4::Settings::default() {
+        return s.property::<bool>("gtk-application-prefer-dark-theme");
+    }
+    true
+}
+
+#[cfg(windows)]
+fn prefers_dark() -> bool {
+    use windows_sys::Win32::Foundation::WIN32_ERROR;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    };
+
+    unsafe {
+        let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+            .encode_utf16()
+            .collect();
+        let mut hkey: HKEY = std::ptr::null_mut();
+        // ERROR_SUCCESS = 0
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_READ,
+            &mut hkey,
+        ) != 0
+        {
+            return true;
+        }
+        let name: Vec<u16> = "AppsUseLightTheme\0".encode_utf16().collect();
+        let mut data: u32 = 1;
+        let mut size: u32 = std::mem::size_of::<u32>() as u32;
+        let rc = RegQueryValueExW(
+            hkey,
+            name.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            &mut data as *mut u32 as *mut u8,
+            &mut size,
+        );
+        RegCloseKey(hkey);
+        let _ = std::mem::size_of::<WIN32_ERROR>();
+        if rc != 0 {
+            return true; // chave ausente: assume escuro
+        }
+        data == 0 // 0 = escuro
+    }
+}
+
 fn apply_theme() {
+    let dark = prefers_dark();
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data(THEME_CSS);
+    provider.load_from_data(if dark { THEME_CSS_DARK } else { THEME_CSS_LIGHT });
     if let Some(display) = gtk4::gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(
             &display,
@@ -133,6 +307,18 @@ fn install_app_icon() {
             }
             Err(e) => eprintln!("[warn] icon decode: {e}"),
         }
+    }
+    // `index.theme` é o que faz o GTK reconhecer `hicolor` como um tema. Nas
+    // distros Linux ele já existe (e é do sistema); no Windows/%APPDATA% ele
+    // não existe e sem ele o lookup por nome "xemonitor" falha — a janela
+    // fica com o ícone padrão do GTK (sintoma real 2026-12-11).
+    let index = base.join("hicolor/index.theme");
+    if !index.exists() {
+        let _ = std::fs::create_dir_all(base.join("hicolor"));
+        let _ = std::fs::write(
+            &index,
+            "[Icon Theme]\nName=hicolor\nComment=XeMonitor icons\nDirectories=256x256/apps\n",
+        );
     }
     // Alias .desktop pelo app_id (taskbar/título no Wayland) — só faz sentido
     // em desktop Linux; no Windows não existe menu de aplicativos.
@@ -975,6 +1161,11 @@ impl ksni::Tray for TrayMenu {
 }
 
 fn main() {
+    // Decoração nativa do Windows (barra/botões do sistema) — antes de o GTK
+    // inicializar, senão não tem efeito.
+    #[cfg(windows)]
+    use_native_window_decorations();
+
     let log_path = xemonitor_core::logx::init();
     eprintln!("[info] log file: {log_path}");
     eprintln!("[info] xemonitor-gui {APP_VERSION} (GTK4)");
@@ -1017,6 +1208,9 @@ fn build_ui(app: &Application) {
         .default_height(640)
         .css_classes(["root"])
         .build();
+    // Ícone da janela/barra de tarefas. No Linux o Wayland casa pelo app_id;
+    // no Windows (e no X11) SEM isto a janela fica com o ícone padrão do GTK.
+    window.set_icon_name(Some("xemonitor"));
 
     // ---- header (título + subtítulo, estilo Gardendless)
     let header = Box::new(Orientation::Vertical, 0);
@@ -1206,6 +1400,32 @@ fn build_ui(app: &Application) {
         });
     }
 
+    // ---- bandeja nativa do Windows (Shell_NotifyIcon) em thread própria
+    // Mesmos itens de menu e mesmo canal de Msg que a ksni do Linux.
+    #[cfg(windows)]
+    {
+        let (tx_stop, rx_stop) = std::sync::mpsc::channel::<()>();
+        TRAY_STOP
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(tx_stop);
+        tray_win::spawn(
+            tx.clone(),
+            tray_win::TrayLabels {
+                show: t.get("tray_show"),
+                copy: t.get("btn_copy"),
+                export: t.get("btn_export"),
+                clear: t.get("btn_clear"),
+                repair: t.get("btn_repair"),
+                quit: t.get("tray_quit"),
+                tip: format!("XeMonitor {APP_VERSION}"),
+            },
+            rx_stop,
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/xemonitor.ico"),
+        );
+    }
+
     // ---- worker status (bridge + cliente, 2s)
     {
         let conf = Arc::clone(&conf);
@@ -1296,7 +1516,13 @@ fn build_ui(app: &Application) {
                 Ok(Msg::ShowWindow) => {
                     win_c.present();
                 }
-                Ok(Msg::Quit) => app_c.quit(),
+                Ok(Msg::Quit) => {
+                    // Bandeja do Windows: remove o ícone antes de morrer
+                    // (senão ele fica fantasma na bandeja até o próximo hover).
+                    #[cfg(windows)]
+                    stop_tray();
+                    app_c.quit();
+                }
                 Ok(Msg::CopyNow) => {
                     let path = scans_backup_path();
                     let codes = scan_codes_from_file(&path);
@@ -1485,6 +1711,7 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
         .default_height(480)
         .css_classes(["root"])
         .build();
+    win.set_icon_name(Some("xemonitor"));
 
     let presets = Arc::new(load_presets(conf));
 

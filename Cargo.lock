@@ -938,6 +938,7 @@ dependencies = [
  "gtk4",
  "ksni",
  "libc",
+ "windows-sys 0.59.0",
  "xemonitor-core",
 ]
 
