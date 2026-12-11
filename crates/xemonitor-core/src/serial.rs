@@ -6,8 +6,8 @@
 //! - termios raw 8N1 sem handshake, VMIN=0 / VTIME=50;
 //! - TIOCMBIS (0x5416) com DTR|RTS **após** o tcsetattr — 0x5417 é TIOCMBIC
 //!   (clear) e deixa o Honeywell 1900 mudo;
-//! - espera de 200 ms entre o TIOCMBIS e o uso (driver ch341 aplica as modem
-//!   lines com atraso);
+//! - espera de **1 s** entre o TIOCMBIS e o uso (driver ch341 aplica as modem
+//!   lines com atraso — KNOWN_ISSUES #38: 200ms deixa o leitor mudo);
 //! - TIOCMGET (0x5415) apenas confirma (no vhci_hcd é cosmético).
 
 use std::ffi::CString;
@@ -218,8 +218,11 @@ fn configure(fd: RawFd, baud: u32, path: &str, require_modem_lines: bool) -> Res
         }
 
         // Driver ch341 aplica as modem lines com atraso; sem esse sleep o
-        // scanner fica mudo (validado em CachyOS, ver KNOWN_ISSUES #2).
-        std::thread::sleep(Duration::from_millis(200));
+        // scanner fica mudo. A receita validada da KNOWN_ISSUES #38 (2026-12-06)
+        // Exige **1s**: 200ms (o valor antigo da #2) é insuficiente em alguns
+        // estados do ch341 e deixa o Honeywell transmitindo zero bytes.
+        // O valor antigo ficou meses no Zig e regrediu na portagem Rust.
+        std::thread::sleep(Duration::from_millis(1000));
 
         // Confirmação via TIOCMGET (cosmética no vhci_hcd — KNOWN_ISSUES #5b).
         let mut status: libc::c_int = 0;

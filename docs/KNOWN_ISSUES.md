@@ -549,6 +549,25 @@ necessária. Se um sintoma reaparecer, consulte primeiro esta lista.
   golden recipe; `bridge_strace7.log` — bridge lendo limpo após assert
   fresco).
 
+### 38.1 — DRIVE da portagem Rust: o sleep voltou a 200 ms (CORRIGIDO 2026-12-10)
+- **Sintoma idêntico ao #38**, agora no Windows/WSL2 com o bridge Rust
+  0.8.20: scanner apita, bridge conectado, cliente TCP ok — e **zero bytes**.
+- **Causa raiz**: a portagem para Rust (`crates/xemonitor-core/src/serial.rs`)
+  trouxe o valor antigo da **#2 (200 ms)** em vez do **1 s** da receita validada
+  da #38. O comentário citava a #2 — drift silencioso entre doc e código; em
+  alguns estados do ch341 200 ms não aplica DTR/RTS.
+- **Fix**: `Duration::from_millis(1000)` + comentário citando a #38.
+- **Validação (2026-12-10, Windows/WSL2 Alpine, bridge musl reinstalado)**:
+  2 scans físicos injetados ponta a ponta
+  (`[scan] '7898405966679'` → `[info] injected` → `[info] enter sent`).
+- **Anti-regra**: valores de tempo da golden recipe são **requisitos**, não
+  defaults. Ao portar, cada `sleep`/ioctl precisa bater com a issue que o
+  originou — e o comentário deve citar a issue correta.
+- **Também vale no WSL**: `usbipd attach` some com o VM idle/reboot —
+  `/dev/ttyUSB0` existente é PRÉ-condição do bridge (ver #31/#38). Attach por
+  **GUID persistido** pode pegar outra instância do CH340 (caso real: GUID de
+  COM8 enquanto o scanner era COM6): attach por **VID:PID 1a86:7523**.
+
 ## 39. Bridge — vazamento de fd/thread em conexões TCP/SSE ociosas (EMFILE)
 - **Sintoma**: após ~30min de GUI aberta, o bridge para de aceitar clientes
   (`[bridge] accept error` em spam no journal), o cliente entra em loop
