@@ -322,9 +322,11 @@ fn run_tcp_mode(port: u16, fake_scan_ms: Option<u64>, verbose: Arc<AtomicBool>, 
 
 // ---------------------------------------------------------------- stdio
 
-/// Fonte do modo stdio (serial ou fake-scan): em vez de publicar em
-/// SharedState/TCP, envia cada frame pelo canal para o escritor de stdout.
-fn stdio_source_task(fake_scan_ms: Option<u64>, device: String, baud: u32, tx: std::sync::mpsc::Sender<Vec<u8>>) {
+/// Fonte do modo stdio (serial ou fake-scan): envia cada frame pelo canal
+/// para o escritor de stdout. Se `state` for Some (--stdio --http), o mesmo
+/// frame é publicado no SharedState para o servidor HTTP/SSE — **uma única
+/// leitura serial** alimenta o pipe e o HTTP (dois leitores disputariam bytes).
+fn stdio_source_task(fake_scan_ms: Option<u64>, device: String, baud: u32, tx: std::sync::mpsc::Sender<Vec<u8>>, state: Option<Arc<SharedState>>) {
     match fake_scan_ms {
         Some(ms) => {
             logf!("[bridge] stdio fake-scan mode enabled (interval {} ms)\n", ms);
@@ -333,7 +335,11 @@ fn stdio_source_task(fake_scan_ms: Option<u64>, device: String, baud: u32, tx: s
                 n = n.wrapping_add(1);
                 let code = format!("TEST{}\r\n", n);
                 logf!("[bridge] fake-scan: {}", code);
-                if tx.send(code.into_bytes()).is_err() {
+                let bytes = code.into_bytes();
+                if let Some(s) = &state {
+                    s.update(&bytes);
+                }
+                if tx.send(bytes).is_err() {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(ms));
@@ -386,6 +392,9 @@ fn stdio_source_task(fake_scan_ms: Option<u64>, device: String, baud: u32, tx: s
                     asm.feed(&chunk[..n as usize], &mut lines);
                     let mut closed = false;
                     for line in lines.drain(..) {
+                        if let Some(s) = &state {
+                            s.update(&line);
+                        }
                         if tx.send(line).is_err() {
                             closed = true;
                             break;
@@ -402,19 +411,69 @@ fn stdio_source_task(fake_scan_ms: Option<u64>, device: String, baud: u32, tx: s
     }
 }
 
-/// Modo stdio: SEM listeners de rede. Cada frame lido é escrito cru no
+/// Modo stdio: SEM listener TCP. Cada frame lido é escrito cru no
 /// stdout com flush por linha (dados no stdout, logs no stderr). Consumidor
 /// natural: `xemonitor --stdin` via pipe — ex. no deploy Windows/WSL:
 ///   wsl.exe -d Alpine -- /usr/local/bin/xemonitor-bridge --stdio | xemonitor --stdin
 /// stdout fechado (EPIPE) = consumidor morreu: sai limpo para o pai religar.
-fn run_stdio_mode(fake_scan_ms: Option<u64>, device: String, baud: u32) -> std::io::Result<()> {
+///
+/// Com `--http`, sobe também o servidor HTTP/SSE (porta 9001) alimentado
+/// pelo MESMO leitor serial/thread de fonte (deploy Windows direto: o pipe
+/// ancora a sessão WSL e o HTTP serve o histórico da GUI):
+///   wsl.exe -d Alpine -- /usr/local/bin/xemonitor-bridge --stdio --http
+fn run_stdio_mode(fake_scan_ms: Option<u64>, device: String, baud: u32, http_port: Option<u16>) -> std::io::Result<()> {
     use std::io::Write;
     logf!("[bridge] stdio mode: frames -> stdout (logs -> stderr), device {}\n", device);
+    // --http junto: servidor HTTP/SSE na thread, alimentado pelo SharedState
+    // que a task stdio publica a cada frame.
+    let state = http_port.map(|port| {
+        let st = Arc::new(SharedState::new());
+        let effective = Arc::new(AtomicU16::new(HTTP_PORT_DEFAULT));
+        let st_http = Arc::clone(&st);
+        std::thread::spawn(move || {
+            if let Err(err) = http_accept_loop("0.0.0.0", port, st_http, effective) {
+                logf!("[bridge] HTTP thread failed: {}\n", err);
+            }
+        });
+        logf!("[bridge] stdio+http mode: HTTP server on port {}\n", port);
+        st
+    });
     let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
     {
         let (device, tx) = (device, tx);
-        std::thread::spawn(move || stdio_source_task(fake_scan_ms, device, baud, tx));
+        std::thread::spawn(move || stdio_source_task(fake_scan_ms, device, baud, tx, state));
     }
+    // Watchdog do stdout: se o consumidor (GUI/cliente) morrer com o pipe
+    // ocioso, o EPIPE no write só apareceria no próximo frame — o bridge
+    // ficaria vivo segurando a VM WSL e a serial como órfão. Com stdout =
+    // pipe/socket, poll(POLLERR|POLLHUP) acorda na hora da queda do
+    // leitor e saímos limpo. Stdout p/ arquivo/terminal: watchdog pula
+    // (o comportamento clássico de EPIPE no frame seguinte permanece).
+    std::thread::spawn(|| {
+        let is_pipe_or_sock = unsafe {
+            let mut st: libc::stat = std::mem::zeroed();
+            libc::fstat(1, &mut st) == 0
+                && matches!(st.st_mode & libc::S_IFMT, libc::S_IFIFO | libc::S_IFSOCK)
+        };
+        if !is_pipe_or_sock {
+            return;
+        }
+        loop {
+            let mut pfd = libc::pollfd {
+                fd: 1,
+                events: libc::POLLERR | libc::POLLHUP,
+                revents: 0,
+            };
+            let r = unsafe { libc::poll(&mut pfd, 1, -1) };
+            if r > 0 && (pfd.revents & (libc::POLLERR | libc::POLLHUP)) != 0 {
+                logf!("[bridge] stdio: consumidor saiu (stdout fechado), encerrando\n");
+                std::process::exit(0);
+            }
+            if r < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                break;
+            }
+        }
+    });
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     for line in rx {
@@ -629,7 +688,7 @@ Usage:
   bridge --tcp-port <n>        raw TCP server on a custom port
   bridge --device <path>       serial device (default: autodetect)
   bridge --baud <rate>         serial baud rate (default: 115200)
-  bridge --stdio               no network: frames to stdout (pipe into `xemonitor --stdin`)
+  bridge --stdio [--http]      no TCP listener: frames to stdout (pipe into `xemonitor --stdin`); --http adds HTTP/SSE on 9001 from the same source
   bridge --http                also start HTTP/SSE server (GUI history)
   bridge --http-port <n>       HTTP/SSE port (default: 9001 = TCP+1)
   bridge -s <url>              HTTP server only (e.g. http://0.0.0.0:9001)
@@ -807,9 +866,10 @@ fn main() {
         return;
     }
 
-    // --stdio é exclusivo dos modos de rede (sem listeners junto).
-    if stdio_mode && (http_enabled || serve_mode) {
-        eprintln!("[bridge] --stdio cannot be combined with --http or -s");
+    // --stdio exclui só o modo HTTP-standalone (-s): com --http ele combina
+    // (frames no stdout + HTTP/SSE da mesma fonte — deploy direto Windows).
+    if stdio_mode && serve_mode {
+        eprintln!("[bridge] --stdio cannot be combined with -s");
         usage();
         std::process::exit(1);
     }
@@ -846,7 +906,7 @@ fn main() {
             std::process::exit(1);
         }
     } else if stdio_mode {
-        match run_stdio_mode(fake_scan_ms, serial_device, serial_baud) {
+        match run_stdio_mode(fake_scan_ms, serial_device, serial_baud, if http_enabled { Some(http_port) } else { None }) {
             Ok(()) => {
                 // stdout fechou (consumidor encerrou o pipe): saída limpa;
                 // quem gerencia o ciclo (cliente/GUI/wsl interop) decide religar.

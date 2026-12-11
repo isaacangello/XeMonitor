@@ -1,0 +1,308 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  XeMonitor.wxs — instalador Windows (MSI) do XeMonitor.
+
+  Substitui o fluxo Inno Setup + .cmd (removido na v0.8.17). NENHUM .cmd
+  é executado por este instalador: as tarefas agendadas, o import da distro
+  WSL e a gravação do conf saem pelas custom actions em C#/DTF
+  (CustomActions/CustomActions.cs), compiladas pelo build_msi.ps1.
+
+  Versão: NUNCA edite aqui — vem do arquivo VERSION (raiz do repo) via
+  `-d Version=...` no build_msi.ps1 (mesma fonte única do build.rs).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <?define UpgradeCode = "{1E720E42-87FE-46A3-9A7D-BB53B86C4D13}" ?>
+
+  <Package
+      Name="XeMonitor $(var.Version)"
+      Manufacturer="isaacangello"
+      Version="$(var.Version)"
+      UpgradeCode="$(var.UpgradeCode)"
+      Language="1033"
+      InstallerVersion="500">
+
+    <!--
+      MajorUpgrade: mesma UpgradeCode → upgrade in-loco (remove a versão
+      anterior antes de instalar). DowngradeErrorMessage evita "voltar" versão.
+    -->
+    <MajorUpgrade
+        DowngradeErrorMessage="Uma versão mais recente do XeMonitor ([ProductName]) já está instalada. Desinstale-a antes."
+        AllowSameVersionUpgrades="yes"
+        Schedule="afterInstallInitialize" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Reparo: sem ele, o MSI não tem botão Repair e o cache some. -->
+    <Property Id="ARPNOREPAIR" Value="0" />
+    <Property Id="ARPCOMMENTS" Value="Leitor de código de barras Honeywell 1900 (CH340) como teclado" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- Fornecidos pelas custom actions (CustomActions.cs) no momento da instalação. -->
+    <Property Id="APPLICATIONFOLDER" Secure="yes" />
+    <Property Id="REMOVEWSLDATA" Value="0" />
+
+    <!--
+      Custom actions como EXE auxiliar .NET 4.8 (type-38), NAO DTF/SFXCA:
+      o stub SFXCA falha com 0x80131700 em maquinas sem .NET 3.5 (padrao no
+      Windows 10/11 limpo). O exe bind o CLR4 normalmente. Sem nenhum .cmd.
+      O segundo argumento ([INSTALLFOLDER]xemonitor.exe) serve para o exe
+      derivar a pasta de instalacao; nao precisa existir ainda.
+    -->
+    <Binary Id="InstallActionsBinary" SourceFile="$(var.CaDir)\XeMonitor.InstallActions.exe" />
+
+    <!-- Pre-voo (Fase 0 do checklist): somente leitura, ANTES de remover
+         qualquer coisa. Falha aborta o MSI com o sistema intacto. -->
+    <CustomAction Id="PreflightChecks"
+                  BinaryRef="InstallActionsBinary"
+                  ExeCommand="PreflightChecks &quot;[INSTALLFOLDER]xemonitor.exe&quot;"
+                  Execute="deferred"
+                  Return="check" />
+
+    <!-- Antes de InstallFiles: remove Inno antigo -->
+    <CustomAction Id="DetectAndRemoveInno"
+                  BinaryRef="InstallActionsBinary"
+                  ExeCommand="DetectAndRemoveInno &quot;[INSTALLFOLDER]xemonitor.exe&quot;"
+                  Execute="deferred"
+                  Return="ignore" />
+
+    <!-- Deferred, system: importa miniroot no WSL -->
+    <CustomAction Id="ImportWSLDistro"
+                  BinaryRef="InstallActionsBinary"
+                  ExeCommand="ImportWSLDistro &quot;[INSTALLFOLDER]xemonitor.exe&quot; 0 $(var.BridgeFullVersion)"
+                  Execute="deferred"
+                  Return="check" />
+
+    <!-- Attach imediato do CH340 apos o import (nao-bloqueante);
+         a tarefa de logon garante os proximos logins. -->
+    <CustomAction Id="AttachUsbNow"
+                  BinaryRef="InstallActionsBinary"
+                  ExeCommand="AttachUsbNow &quot;[INSTALLFOLDER]xemonitor.exe&quot;"
+                  Execute="deferred"
+                  Return="ignore" />
+
+    <!-- Deferred: tarefa de logon USB attach -->
+    <CustomAction Id="ScheduleUsbAttach"
+                  BinaryRef="InstallActionsBinary"
+                  ExeCommand="ScheduleUsbAttach &quot;[INSTALLFOLDER]xemonitor.exe&quot;"
+                  Execute="deferred"
+                  Return="ignore" />
+
+    <!-- Deferred: tarefa de logon GUI -->
+    <CustomAction Id="ScheduleApp"
+                  BinaryRef="InstallActionsBinary"
+                  ExeCommand="ScheduleApp &quot;[INSTALLFOLDER]xemonitor.exe&quot;"
+                  Execute="deferred"
+                  Return="ignore" />
+
+    <!-- Deferred: grava conf -->
+    <CustomAction Id="WriteConf"
+                  BinaryRef="InstallActionsBinary"
+                  ExeCommand="WriteConf &quot;[INSTALLFOLDER]xemonitor.exe&quot;"
+                  Execute="deferred"
+                  Return="check" />
+
+    <!-- Desinstalacao: limpa processos/tarefas e, se marcado, a distro WSL.
+         Return=ignore: nunca bloquear a desinstalacao. -->
+    <CustomAction Id="RemoveAll"
+                  BinaryRef="InstallActionsBinary"
+                  ExeCommand="RemoveAll &quot;[INSTALLFOLDER]xemonitor.exe&quot; [REMOVEWSLDATA]"
+                  Execute="deferred"
+                  Return="ignore" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="XeMonitor">
+        <Directory Name="miniroots" Id="MinirootsFolder" />
+        <Directory Name="scripts" Id="ScriptsFolder" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="XeMonitor" />
+    </StandardDirectory>
+
+    <!-- ==================== arquivos ==================== -->
+    <ComponentGroup Id="MainComponents" Directory="INSTALLFOLDER">
+      <!-- Cliente Windows nativo (Rust/SendInput). Build: docs/windows-build.md -->
+      <Component Id="XeMonitorExe" Guid="{8A5A2E33-1B7E-4C2A-9B1D-3E6F7A8C9D01}">
+        <File Id="XeMonitorExe" Source="..\..\..\target\release\xemonitor.exe" KeyPath="yes" Checksum="yes" />
+      </Component>
+
+      <!-- GUI GTK4 (app principal no Windows) -->
+      <Component Id="XeMonitorGuiExe" Guid="{8A5A2E33-1B7E-4C2A-9B1D-3E6F7A8C9D08}">
+        <File Id="XeMonitorGuiExe" Source="..\..\..\target\release\xemonitor-gui.exe" KeyPath="yes" Checksum="yes" />
+      </Component>
+
+      <!-- Runtime GTK4 (fecho de DLLs do msys2 ucrt64, decisão A1).
+           Mesma pasta do exe para o loader do Windows encontrar. -->
+      <Component Id="GtkRuntime" Guid="{8A5A2E33-1B7E-4C2A-9B1D-3E6F7A8C9D09}">
+        <File Id="GtkLibBrotlicommon" Source="..\..\..\packaging\windows\wix\gtk\libbrotlicommon.dll" />
+        <File Id="GtkLibBrotlidec" Source="..\..\..\packaging\windows\wix\gtk\libbrotlidec.dll" />
+        <File Id="GtkLibBz2" Source="..\..\..\packaging\windows\wix\gtk\libbz2-1.dll" />
+        <File Id="GtkLibCairo" Source="..\..\..\packaging\windows\wix\gtk\libcairo-2.dll" />
+        <File Id="GtkLibCairoGobject" Source="..\..\..\packaging\windows\wix\gtk\libcairo-gobject-2.dll" />
+        <File Id="GtkLibCairoScript" Source="..\..\..\packaging\windows\wix\gtk\libcairo-script-interpreter-2.dll" />
+        <File Id="GtkLibDatrie" Source="..\..\..\packaging\windows\wix\gtk\libdatrie-1.dll" />
+        <File Id="GtkLibDeflate" Source="..\..\..\packaging\windows\wix\gtk\libdeflate.dll" />
+        <File Id="GtkLibEpoxy" Source="..\..\..\packaging\windows\wix\gtk\libepoxy-0.dll" />
+        <File Id="GtkLibExpat" Source="..\..\..\packaging\windows\wix\gtk\libexpat-1.dll" />
+        <File Id="GtkLibFfi" Source="..\..\..\packaging\windows\wix\gtk\libffi-8.dll" />
+        <File Id="GtkLibFontconfig" Source="..\..\..\packaging\windows\wix\gtk\libfontconfig-1.dll" />
+        <File Id="GtkLibFreetype" Source="..\..\..\packaging\windows\wix\gtk\libfreetype-6.dll" />
+        <File Id="GtkLibFribidi" Source="..\..\..\packaging\windows\wix\gtk\libfribidi-0.dll" />
+        <File Id="GtkLibGcc" Source="..\..\..\packaging\windows\wix\gtk\libgcc_s_seh-1.dll" />
+        <File Id="GtkLibGdkPixbuf" Source="..\..\..\packaging\windows\wix\gtk\libgdk_pixbuf-2.0-0.dll" />
+        <File Id="GtkLibGio" Source="..\..\..\packaging\windows\wix\gtk\libgio-2.0-0.dll" />
+        <File Id="GtkLibGlb" Source="..\..\..\packaging\windows\wix\gtk\libglib-2.0-0.dll" />
+        <File Id="GtkLibGmodule" Source="..\..\..\packaging\windows\wix\gtk\libgmodule-2.0-0.dll" />
+        <File Id="GtkLibGobject" Source="..\..\..\packaging\windows\wix\gtk\libgobject-2.0-0.dll" />
+        <File Id="GtkLibGraphene" Source="..\..\..\packaging\windows\wix\gtk\libgraphene-1.0-0.dll" />
+        <File Id="GtkLibGraphite2" Source="..\..\..\packaging\windows\wix\gtk\libgraphite2.dll" />
+        <File Id="GtkLibGstAllocators" Source="..\..\..\packaging\windows\wix\gtk\libgstallocators-1.0-0.dll" />
+        <File Id="GtkLibGstAudio" Source="..\..\..\packaging\windows\wix\gtk\libgstaudio-1.0-0.dll" />
+        <File Id="GtkLibGstBase" Source="..\..\..\packaging\windows\wix\gtk\libgstbase-1.0-0.dll" />
+        <File Id="GtkLibGstD3d12" Source="..\..\..\packaging\windows\wix\gtk\libgstd3d12-1.0-0.dll" />
+        <File Id="GtkLibGstD3dShader" Source="..\..\..\packaging\windows\wix\gtk\libgstd3dshader-1.0-0.dll" />
+        <File Id="GtkLibGstGl" Source="..\..\..\packaging\windows\wix\gtk\libgstgl-1.0-0.dll" />
+        <File Id="GtkLibGstPbutils" Source="..\..\..\packaging\windows\wix\gtk\libgstpbutils-1.0-0.dll" />
+        <File Id="GtkLibGstPlay" Source="..\..\..\packaging\windows\wix\gtk\libgstplay-1.0-0.dll" />
+        <File Id="GtkLibGStreamer" Source="..\..\..\packaging\windows\wix\gtk\libgstreamer-1.0-0.dll" />
+        <File Id="GtkLibGstTag" Source="..\..\..\packaging\windows\wix\gtk\libgsttag-1.0-0.dll" />
+        <File Id="GtkLibGstVideo" Source="..\..\..\packaging\windows\wix\gtk\libgstvideo-1.0-0.dll" />
+        <File Id="GtkLibGtk4" Source="..\..\..\packaging\windows\wix\gtk\libgtk-4-1.dll" />
+        <File Id="GtkLibHarfbuzz" Source="..\..\..\packaging\windows\wix\gtk\libharfbuzz-0.dll" />
+        <File Id="GtkLibHarfbuzzSubset" Source="..\..\..\packaging\windows\wix\gtk\libharfbuzz-subset-0.dll" />
+        <File Id="GtkLibIconv" Source="..\..\..\packaging\windows\wix\gtk\libiconv-2.dll" />
+        <File Id="GtkLibIntl" Source="..\..\..\packaging\windows\wix\gtk\libintl-8.dll" />
+        <File Id="GtkLibJbig" Source="..\..\..\packaging\windows\wix\gtk\libjbig-0.dll" />
+        <File Id="GtkLibJpeg" Source="..\..\..\packaging\windows\wix\gtk\libjpeg-8.dll" />
+        <File Id="GtkLibLerc" Source="..\..\..\packaging\windows\wix\gtk\libLerc.dll" />
+        <File Id="GtkLibLzma" Source="..\..\..\packaging\windows\wix\gtk\liblzma-5.dll" />
+        <File Id="GtkLibLzo2" Source="..\..\..\packaging\windows\wix\gtk\liblzo2-2.dll" />
+        <File Id="GtkLibOrc" Source="..\..\..\packaging\windows\wix\gtk\liborc-0.4-0.dll" />
+        <File Id="GtkLibPango" Source="..\..\..\packaging\windows\wix\gtk\libpango-1.0-0.dll" />
+        <File Id="GtkLibPangoCairo" Source="..\..\..\packaging\windows\wix\gtk\libpangocairo-1.0-0.dll" />
+        <File Id="GtkLibPangoFt2" Source="..\..\..\packaging\windows\wix\gtk\libpangoft2-1.0-0.dll" />
+        <File Id="GtkLibPangoWin32" Source="..\..\..\packaging\windows\wix\gtk\libpangowin32-1.0-0.dll" />
+        <File Id="GtkLibPcre2" Source="..\..\..\packaging\windows\wix\gtk\libpcre2-8-0.dll" />
+        <File Id="GtkLibPixman" Source="..\..\..\packaging\windows\wix\gtk\libpixman-1-0.dll" />
+        <File Id="GtkLibPng16" Source="..\..\..\packaging\windows\wix\gtk\libpng16-16.dll" />
+        <File Id="GtkLibSharpyuv" Source="..\..\..\packaging\windows\wix\gtk\libsharpyuv-0.dll" />
+        <File Id="GtkLibStdCpp" Source="..\..\..\packaging\windows\wix\gtk\libstdc++-6.dll" />
+        <File Id="GtkLibThai" Source="..\..\..\packaging\windows\wix\gtk\libthai-0.dll" />
+        <File Id="GtkLibTiff" Source="..\..\..\packaging\windows\wix\gtk\libtiff-6.dll" />
+        <File Id="GtkLibWebp" Source="..\..\..\packaging\windows\wix\gtk\libwebp-7.dll" />
+        <File Id="GtkLibWinPthread" Source="..\..\..\packaging\windows\wix\gtk\libwinpthread-1.dll" />
+        <File Id="GtkLibZ" Source="..\..\..\packaging\windows\wix\gtk\libz-1.dll" />
+        <File Id="GtkLibZlib1" Source="..\..\..\packaging\windows\wix\gtk\zlib1.dll" />
+        <File Id="GtkLibZstd" Source="..\..\..\packaging\windows\wix\gtk\libzstd.dll" />
+      </Component>
+
+      <!-- Ícone (usado no atalho e no ARP). -->
+      <Component Id="XeMonitorIco" Guid="{8A5A2E33-1B7E-4C2A-9B1D-3E6F7A8C9D02}">
+        <File Id="XeMonitorIco" Source="..\..\..\assets\xemonitor.ico" KeyPath="yes" />
+      </Component>
+
+      <!-- Miniroot movido para o grupo MinirootComponents (pasta miniroots). -->
+
+      <!-- Init scripts do bridge (copiados para dentro da distro pelo WSL). -->
+      <Component Id="OpenrcInit" Guid="{8A5A2E33-1B7E-4C2A-9B1D-3E6F7A8C9D04}">
+        <File Id="OpenrcInit" Source="..\..\..\openrc\xemonitor-bridge" KeyPath="yes" />
+      </Component>
+      <Component Id="SystemdUnit" Guid="{8A5A2E33-1B7E-4C2A-9B1D-3E6F7A8C9D05}">
+        <File Id="SystemdUnit" Source="..\..\..\systemd\xemonitor-bridge.service" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Miniroot Alpine (bridge Rust) em {app}\miniroots\ — a custom action
+         ImportWSLDistro o importa no WSL (nome fixo: Alpine, KNOWN_ISSUES #41). -->
+    <ComponentGroup Id="MinirootComponents" Directory="MinirootsFolder">
+      <Component Id="Miniroot" Guid="{8A5A2E33-1B7E-4C2A-9B1D-3E6F7A8C9D03}">
+        <File Id="MinirootTar" Source="..\..\..\packaging\windows\miniroots\alpine-bridge-current.tar.gz" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ScriptComponents" Directory="ScriptsFolder">
+      <!-- Ferramenta manual de console (NÃO é invocada pelo instalador). -->
+      <Component Id="BridgeCtl" Guid="{8A5A2E33-1B7E-4C2A-9B1D-3E6F7A8C9D06}">
+        <File Id="BridgeCtl" Source="..\..\..\scripts\bridge_ctl.bat" KeyPath="yes" />
+      </Component>
+      <!-- Autostart-daemon do bridge (fallback TCP manual: copiado para a
+           distro pela custom action; NAO e mais o boot padrao). -->
+      <Component Id="BridgeAutostart" Guid="{8A5A2E33-1B7E-4C2A-9B1D-3E6F7A8C9D0A}">
+        <File Id="BridgeAutostart" Source="..\..\..\packaging\windows\wix\scripts\xemonitor-bridge-autostart.sh" KeyPath="yes" />
+      </Component>
+      <!-- Prep do boot no modo direto (so modprobes; ligado no [boot]
+           command do wsl.conf pela custom action ImportWSLDistro). -->
+      <Component Id="BridgePrep" Guid="{8A5A2E33-1B7E-4C2A-9B1D-3E6F7A8C9D0B}">
+        <File Id="BridgePrep" Source="..\..\..\packaging\windows\wix\scripts\xemonitor-bridge-prep.sh" KeyPath="yes" />
+      </Component>
+      <!-- Verificacao pre/pos-reinicio (manual; docs/restart-test-protocol.md). -->
+      <Component Id="VerifyReboot" Guid="{8A5A2E33-1B7E-4C2A-9B1D-3E6F7A8C9D0C}">
+        <File Id="VerifyReboot" Source="..\..\..\packaging\windows\wix\scripts\verify_after_reboot.ps1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- ==================== atalhos ==================== -->
+    <ComponentGroup Id="ShortcutComponents" Directory="AppMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="{8A5A2E33-1B7E-4C2A-9B1D-3E6F7A8C9D07}">
+        <Shortcut Id="StartMenuShortcut"
+                  Name="XeMonitor"
+                  Description="Leitor de código de barras como teclado"
+                  Target="[INSTALLFOLDER]xemonitor-gui.exe"
+                  Icon="XeMonitorExe.ico"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="AppMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\XeMonitor" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Icon Id="XeMonitorExe.ico" SourceFile="..\..\..\assets\xemonitor.ico" />
+
+    <Feature Id="Main" Title="XeMonitor" Level="1" AllowAdvertise="no">
+      <ComponentGroupRef Id="MainComponents" />
+      <ComponentGroupRef Id="MinirootComponents" />
+      <ComponentGroupRef Id="ScriptComponents" />
+      <ComponentGroupRef Id="ShortcutComponents" />
+    </Feature>
+
+    <!-- Sequenciamento das custom actions (exe auxiliar net48).
+         NENHUM .cmd/.bat/.ps1 em nenhuma etapa. -->
+    <InstallExecuteSequence>
+      <!-- Pre-voo antes de qualquer remocao/instalacao -->
+      <Custom Action="PreflightChecks"
+              Before="DetectAndRemoveInno"
+              Condition="NOT Installed" />
+
+      <!-- Remove Inno antigo antes de tocar nos arquivos -->
+      <Custom Action="DetectAndRemoveInno"
+              Before="InstallFiles"
+              Condition="NOT Installed" />
+
+      <!-- Pós-instalação: configura WSL, attach, tarefas e conf -->
+      <Custom Action="ImportWSLDistro"
+              After="InstallFiles"
+              Condition="NOT Installed" />
+      <Custom Action="AttachUsbNow"
+              After="ImportWSLDistro"
+              Condition="NOT Installed" />
+      <Custom Action="ScheduleUsbAttach"
+              After="AttachUsbNow"
+              Condition="NOT Installed" />
+      <Custom Action="ScheduleApp"
+              After="ScheduleUsbAttach"
+              Condition="NOT Installed" />
+      <Custom Action="WriteConf"
+              After="ScheduleApp"
+              Condition="NOT Installed" />
+
+      <!-- Desinstalacao: limpa antes de remover arquivos. So no uninstall
+           de verdade: REMOVE="ALL" exclui maintenance/reinstall do mesmo
+           MSI (onde Installed=1 faria o RemoveAll apagar tarefas que as
+           CAs NOT Installed nao recriam — bug visto em teste) e
+           NOT UPGRADINGPRODUCTCODE exclui a remocao do produto antigo num
+           major upgrade (as tarefas sao do produto novo). -->
+      <Custom Action="RemoveAll"
+              Before="RemoveFiles"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

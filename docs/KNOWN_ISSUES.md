@@ -630,3 +630,80 @@ necessária. Se um sintoma reaparecer, consulte primeiro esta lista.
   distro (não apenas `usbipd list` mostrar "Attached"), e (2) nunca trocar o nome
   da distro "por estética" — quebra o attach por usbipd e a doc.
 - **Refs**: sessão 2026-12-10 (Windows/WSL2 Alpine; usbipd 5.3.0).
+
+## 42. WSL — VM desliga por idle e derruba o bridge (soak sem sessão ancorada = falso EOF)
+- **Sintoma**: validação do miniroot (2026-12-11): cliente TCP conecta
+  (127.0.0.1:9000 e IP direto da VM) e recebe **EOF em ~2–7s**; depois
+  `10061`. Ocorreu igual com o bridge antigo (0.8.16) e com o novo
+  (0.8.20.042) — não era bug do bridge nem do relay localhost do WSL.
+- **Causa raiz**: a VM WSL2 desliga por idle **segundos** após terminar
+  a última sessão `wsl.exe`. O `[boot] command` do `wsl.conf` roda e
+  termina rápido (sobe o serviço e sai) — processo encerrado **não**
+  ancora a VM. Sem nenhuma sessão `wsl.exe` aberta (nem proxy usbipd),
+  a VM cai no meio do soak e o socket morre junto.
+- **Prova**: com holder `wsl.exe -d <distro> -- sleep 300` em background,
+  soak de 130s via localhost **e** via IP direto passaram sem EOF;
+  encerrada a sessão, a distro volta sozinha a `Stopped`.
+- **Anti-regra (método de validação)**: soak/teste TCP a partir do
+  Windows exige sessão **ancorada** (holder `sleep` ou o comando dentro
+  da mesma sessão `wsl.exe`). EOF em ~2–8s numa distro **sem USB
+  attachado** é sintoma deste idle — não usar como prova de regressão
+  do bridge. Não confundir com o ciclo `EndOfStream`/`10061` do bridge
+  antigo (#39 e afins): aqui o processo nem chega a morrer por bug.
+- **Produção (a confirmar no E2E)**: o anchor esperado é o proxy do
+  `usbipd attach` (sessão hvsock viva enquanto o CH340 está attachado).
+  O E2E do instalador (checklist Fase 6) deve rodar soak **sem holder,
+  com scanner attachado**. Se a VM cair mesmo attachada, o instalador
+  precisará de uma sessão `wsl.exe` persistente — não assumir.
+- **Resolução (2026-12-11, modo DIRETO)**: a hipótese do proxy usbipd
+  como anchor foi **falsificada** no E2E (VM `Stopped` ~8 s após a última
+  sessão mesmo com o CH340 attachado). Solução estrutural adotada: o
+  deploy padrão Windows lança o bridge **pelo pipe da GUI**
+  (`wsl.exe -d Alpine -- xemonitor-bridge --stdio --http` →
+  `xemonitor.exe --stdin`); a sessão `wsl.exe` viva é o anchor da VM
+  (soak 75 s+ sem holder, mesmos PIDs, health 200). O `[boot] command`
+  do `wsl.conf` virou só prep (`xemonitor-bridge-prep.sh`, modprobes):
+  daemon TCP de boot disputaria a serial com o bridge do pipe (fica só
+  como fallback manual `transport=tcp`).
+- **Órfãos do pipe (bridge 045)**: (a) watchdog de stdout no bridge
+  (`poll(POLLHUP)` no fd 1 pipe/socket → exit limpo); (b) a GUI persiste
+  os PIDs do par em `xemonitor-pipe.pids` e os colhe na próxima
+  inicialização (no Windows só com checagem de nome de imagem, contra
+  PID reciclado); (c) pré-spawn `pkill -9 xemonitor` **dentro da distro**
+  garante bridge único — dois bridges leem a mesma serial e **dividem
+  os bytes dos scans**; (d) uninstall encerra a distro (`wsl --terminate`).
+- **Nota UIPI (editor elevado)**: editor em integridade Alta não recebe
+  a injeção do cliente Médio (tarefa Limited, correto) — sintoma: scan
+  registrado na GUI, editor vazio; com o editor elevado em foreground o
+  log do cliente mostra `[error] failed to inject ... SendInput aceitou
+  0/N`. Abrir o editor não elevado (ex.: `Win+R` → `notepad` = Médio)
+  resolve. GUI e editor devem rodar no mesmo nível (não elevados).
+- **Refs**: validação P0 do miniroot 0.8.20.042 (base Alpine 3.25.0),
+  2026-12-11; `docs/windows-installer-checklist.md` (P0/Fase 6);
+  `docs/bridge-versioning.md` (contagem 041 do Linux → 042).
+
+## 43. Instalador MSI — tarefas sem gatilho de logon, side-by-side e RemoveAll em maintenance
+- **Sintomas (pegos no pré-voo do teste de reinicialização, 2026-12-11)**:
+  (1) no reboot as tarefas `XeMonitor-App`/`XeMonitor-USB-Attach` **não
+  disparariam** — o XML tinha só `TimeTrigger` em 2000-01-01 (só rodavam
+  via `schtasks /run` manual); (2) reinstalar builds novos acumulava
+  **produtos lado a lado** no ARP (4 encontrados, mesmo `0.8.20`) e o
+  binário instalado nem sempre era o recém-compilado; (3) reinstalar o
+  **mesmo** MSI (maintenance) apagava as tarefas sem recriá-las.
+- **Causas**: (1) `Triggers.Create(1)` é `TASK_TRIGGER_TIME` — logon é
+  **9** (o comentário dizia LogonTrigger, o enum não); (2) falta de
+  `AllowSameVersionUpgrades="yes"` no `MajorUpgrade` (mesma
+  `ProductVersion` com `ProductCode` novo = side-by-side, não upgrade);
+  (3) `RemoveAll` com condição `Installed AND NOT UPGRADINGPRODUCTCODE`
+  dispara em reinstall/maintenance (onde as CAs `NOT Installed` pulam a
+  recriação).
+- **Correções**: enum **9** + `UserId` + `StartWhenAvailable` +
+  `RestartOnFailure` (3×PT1M) + `ExecutionTimeLimit=PT0S` (o padrão de
+  3 dias mataria a GUI!) + baterias liberadas; `AllowSameVersionUpgrades`;
+  condição do `RemoveAll` = `REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE`.
+- **Prova**: matriz install limpo → maintenance (tarefas sobrevivem) →
+  major upgrade com build novo (ARP=1, hash do binário confere, tarefas
+  íntegras, health 200, bridge único); `verify_after_reboot.ps1 -Phase Pre`
+  8/8 PASS. Reboot real: `docs/restart-test-protocol.md`.
+- **Refs**: `packaging/windows/wix/XeMonitor.wxs` + `InstallActions/Program.cs`
+  (`CreateLogonTask`), 2026-12-11.

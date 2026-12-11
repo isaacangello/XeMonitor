@@ -353,6 +353,7 @@ const PT_BR: Table = &[
     ("panel_history", "Histórico"),
     ("panel_actions", "Ações"),
     ("bridge_checking", "Bridge: verificando..."),
+    ("bridge_direct", "Bridge: rodando (direto via WSL · HTTP {h})"),
     ("bridge_running", "Bridge: rodando (TCP {t} + HTTP {h})"),
     ("bridge_partial", "Bridge: parcial (TCP aberto, HTTP falhou)"),
     ("bridge_stopped", "Bridge: PARADO"),
@@ -420,6 +421,7 @@ const US: Table = &[
     ("panel_history", "History"),
     ("panel_actions", "Actions"),
     ("bridge_checking", "Bridge: checking..."),
+    ("bridge_direct", "Bridge: running (direct via WSL · HTTP {h})"),
     ("bridge_running", "Bridge: running (TCP {t} + HTTP {h})"),
     ("bridge_partial", "Bridge: partial (TCP up, HTTP failed)"),
     ("bridge_stopped", "Bridge: STOPPED"),
@@ -560,6 +562,30 @@ struct Conf {
     baud: String,
     reader: String,
     lang: String,
+    // Transporte do cliente (Windows): "tcp" (legado, bridge daemon na
+    // distro) ou "direct" (pipe `wsl.exe -d Alpine -- bridge --stdio
+    // --http` -> `xemonitor --stdin`; a sessão wsl viva ancora a VM —
+    // KNOWN_ISSUES #42). Default: direct no Windows, tcp no Linux
+    // (sistema de bridge systemd do host, intocado). Explícito na conf
+    // (`transport=`) sempre vence.
+    transport: String,
+    wsl_distro: String,
+    bridge_path: String,
+    wsl_user: String,
+}
+
+/// client_path padrão quando a conf não define: no Windows, o
+/// `xemonitor.exe` ao lado da GUI (instalação MSI); no Linux, o histórico.
+fn default_client_path() -> String {
+    #[cfg(windows)]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                return dir.join("xemonitor.exe").display().to_string();
+            }
+        }
+    }
+    "/usr/local/bin/xemonitor".into()
 }
 
 fn read_conf() -> Conf {
@@ -569,13 +595,17 @@ fn read_conf() -> Conf {
         tcp_host: "127.0.0.1".into(),
         tcp_port: 9000,
         http_port: 9001,
-        client_path: "/usr/local/bin/xemonitor".into(),
+        client_path: default_client_path(),
         auto_start: true,
         serial_device: "/dev/ttyUSB0".into(),
         baud: "115200".into(),
         // Sem `lang=` na conf: detecta do locale (pt* → pt_br; resto → us).
         reader: String::new(),
         lang: xemonitor_core::lang::detect().to_string(),
+        transport: if cfg!(windows) { "direct".into() } else { "tcp".into() },
+        wsl_distro: "Alpine".into(),
+        bridge_path: "/usr/local/bin/xemonitor-bridge".into(),
+        wsl_user: "root".into(),
     };
     for line in raw.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
@@ -590,6 +620,10 @@ fn read_conf() -> Conf {
             "baud" => c.baud = v,
             "reader" => c.reader = v,
             "lang" => c.lang = v,
+            "transport" => c.transport = v,
+            "wsl_distro" => c.wsl_distro = v,
+            "bridge_path" => c.bridge_path = v,
+            "wsl_user" => c.wsl_user = v,
             _ => {} // chaves desconhecidas são ignoradas (nunca descartadas: GUI não reescreve)
         }
     }
@@ -989,10 +1023,10 @@ fn parse_sse(line: &[u8]) -> Option<(String, i64)> {
 
 // ---------------------------------------------------------------- bridge/cliente
 
-fn bridge_status_str(conf: &Conf, t: &I18n) -> String {
-    // /health vai para a porta HTTP (9001); a TCP (9000) é cru e não fala HTTP.
-    let tcp_ok = std::net::TcpStream::connect((conf.tcp_host.as_str(), conf.tcp_port)).is_ok();
-    let http_ok = match std::net::TcpStream::connect((conf.tcp_host.as_str(), conf.http_port)) {
+/// GET /health na porta HTTP (9001) — vale nos dois transportes: no TCP o
+/// daemon a serve junto; no direto, o bridge do pipe a serve da mesma fonte.
+fn http_health_ok(conf: &Conf) -> bool {
+    match std::net::TcpStream::connect((conf.tcp_host.as_str(), conf.http_port)) {
         Ok(mut s) => {
             let req = format!(
                 "GET /health HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
@@ -1008,7 +1042,23 @@ fn bridge_status_str(conf: &Conf, t: &I18n) -> String {
             }
         }
         Err(_) => false,
-    };
+    }
+}
+
+fn bridge_status_str(conf: &Conf, t: &I18n) -> String {
+    if conf.transport == "direct" {
+        // Sem listener TCP 9000 neste modo: o sinal de vida é o /health do
+        // bridge --stdio --http (a sessão wsl do pipe o mantém de pé).
+        return if http_health_ok(conf) {
+            t.get("bridge_direct")
+                .replace("{h}", &conf.http_port.to_string())
+        } else {
+            t.get("bridge_stopped").into()
+        };
+    }
+    // /health vai para a porta HTTP (9001); a TCP (9000) é cru e não fala HTTP.
+    let tcp_ok = std::net::TcpStream::connect((conf.tcp_host.as_str(), conf.tcp_port)).is_ok();
+    let http_ok = http_health_ok(conf);
     match (tcp_ok, http_ok) {
         (true, true) => t
             .get("bridge_running")
@@ -1019,19 +1069,351 @@ fn bridge_status_str(conf: &Conf, t: &I18n) -> String {
     }
 }
 
-fn kill_stale_client() {
-    let _ = std::process::Command::new("pkill").args(["-9", "-x", "xemonitor"]).status();
+// ---------------------------------------------------------------- spawn sem terminal
+//
+// A GUI roda como subsystem "windows" (sem console). Todo filho CONSOLE
+// lançado sem CREATE_NO_WINDOW ganha uma janela de terminal nova —
+// invisível/em branco com stdout null, e uma a cada respawn (sintoma real
+// 2026-12-11: terminais em branco abrindo na tela). `hidden_command` é o
+// ÚNICO caminho de spawn da GUI: no Windows aplica CREATE_NO_WINDOW; nos
+// demais SOs é um no-op puro (Linux idêntico ao comportamento anterior).
+
+#[allow(unused_mut)] // `mut` só é necessário no cfg(windows) (creation_flags)
+fn hidden_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
 }
 
-fn spawn_client(conf: &Conf) -> Option<std::process::Child> {
+/// PIDs dos filhos lançados por ESTA instância da GUI: permite ao
+/// "iniciar cliente" encerrar exatamente o par anterior (cliente + wsl.exe
+/// do pipe) sem derrubar sessões wsl alheias, e à saída da GUI não deixar
+/// órfãos segurando a VM/serial (o bridge do pipe ocioso não toma EPIPE —
+/// quem o apaga é o watchdog de stdout dele, reforçado por este kill).
+static SPAWNED_PIDS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+fn track_pids(pids: &[u32]) {
+    if let Ok(mut g) = SPAWNED_PIDS.lock() {
+        g.extend_from_slice(pids);
+    }
+    persist_spawned_pids();
+}
+
+fn untrack_pids(pids: &[u32]) {
+    if let Ok(mut g) = SPAWNED_PIDS.lock() {
+        g.retain(|p| !pids.contains(p));
+    }
+    persist_spawned_pids();
+}
+
+/// Pidfile do par (cliente + wsl.exe do pipe) na pasta de config: se a GUI
+/// morrer à força (taskkill/queda), os filhos ficam órfãos — o bridge do
+/// pipe ocioso não percebe (o stdout dele na VM continua aberto) e segura
+/// VM+serial. A próxima GUI lê o arquivo e colhe exatamente esses PIDs.
+fn pipe_pids_path() -> std::path::PathBuf {
+    xemonitor_core::paths::config_dir().join("xemonitor-pipe.pids")
+}
+
+fn persist_spawned_pids() {
+    let mine: Vec<u32> = SPAWNED_PIDS
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let path = pipe_pids_path();
+    if mine.is_empty() {
+        let _ = std::fs::remove_file(&path);
+    } else {
+        let text = mine
+            .iter()
+            .map(|p| p.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = std::fs::write(&path, text);
+    }
+}
+
+#[cfg(windows)]
+fn image_name_for_pid(pid: u32) -> Option<String> {
+    let out = hidden_command("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .next()
+        .map(|l| l.trim_matches('"').split(',').next().unwrap_or("").to_lowercase())
+}
+
+/// Colhe os PIDs do pidfile (par de uma GUI anterior morta à força). No
+/// Windows o PID pode ter sido reciclado: só encerra se a imagem atual for
+/// `wsl.exe`/`xemonitor.exe` (nossos filhos). Sem pidfile: no-op.
+fn reap_pidfile_pids() {
+    let path = pipe_pids_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let _ = std::fs::remove_file(&path);
+    for line in text.lines() {
+        let Ok(pid) = line.trim().parse::<u32>() else {
+            continue;
+        };
+        #[cfg(windows)]
+        {
+            if !matches!(
+                image_name_for_pid(pid).as_deref(),
+                Some("wsl.exe") | Some("xemonitor.exe")
+            ) {
+                continue;
+            }
+            let _ = hidden_command("taskkill")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        #[cfg(unix)]
+        {
+            let _ = hidden_command("kill")
+                .args(["-9", &pid.to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
+/// Encerra os filhos rastreados (usado no Quit da bandeja e no restart por
+/// idioma): sem isto, ao sair a GUI deixaria cliente/wsl.exe órfãos.
+fn kill_spawned_pids() {
+    let mine: Vec<u32> = SPAWNED_PIDS
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    for pid in &mine {
+        #[cfg(windows)]
+        {
+            let _ = hidden_command("taskkill")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        #[cfg(unix)]
+        {
+            let _ = hidden_command("kill")
+                .arg(pid.to_string())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+    if let Ok(mut g) = SPAWNED_PIDS.lock() {
+        g.clear();
+    }
+    persist_spawned_pids();
+}
+
+fn kill_stale_client() {
+    // Órfãos de GUI anterior morta à força (pidfile) antes de subir o par novo.
+    reap_pidfile_pids();
+    #[cfg(unix)]
+    {
+        let _ = hidden_command("pkill").args(["-9", "-x", "xemonitor"]).status();
+    }
+    #[cfg(windows)]
+    {
+        // 1) o par lançado por esta instância (cliente + wsl.exe do pipe);
+        // 2) órfãos de GUI anterior via pidfile (reap_pidfile_pids acima,
+        // com checagem de imagem) + só o cliente por nome — nunca derrubar
+        // todo o wsl.exe do usuário.
+        let mine: Vec<u32> = SPAWNED_PIDS
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        for pid in mine {
+            let _ = hidden_command("taskkill")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        let _ = hidden_command("taskkill")
+            .args(["/F", "/IM", "xemonitor.exe"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// Uma sessão do cliente: no TCP, só o cliente; no direto (Windows), o par
+/// cliente `--stdin` + `wsl.exe … bridge --stdio --http`, com a thread de
+/// cópia ligando os pipes. Quem derruba um lado derruba o outro
+/// (`shutdown`): cliente morto fecha o stdin do pipe-copy → o bridge toma
+/// EPIPE e sai limpo; bridge morto fecha o stdout → o cliente vê EOF.
+struct ClientSession {
+    client: std::process::Child,
+    bridge: Option<std::process::Child>,
+    pids: Vec<u32>,
+}
+
+impl ClientSession {
+    fn exited(&mut self) -> bool {
+        if matches!(self.client.try_wait(), Ok(Some(_))) {
+            return true;
+        }
+        if let Some(b) = self.bridge.as_mut() {
+            if matches!(b.try_wait(), Ok(Some(_))) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn shutdown(mut self) {
+        let _ = self.client.kill();
+        let _ = self.client.wait();
+        if let Some(mut b) = self.bridge.take() {
+            // Graça curta: com o cliente morto, o bridge tende a sair sozinho
+            // no próximo frame (EPIPE). Sem frames, forçamos o wsl.exe.
+            for _ in 0..10 {
+                if matches!(b.try_wait(), Ok(Some(_))) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            let _ = b.kill();
+            let _ = b.wait();
+        }
+        untrack_pids(&self.pids);
+    }
+}
+
+/// Bridge direto (SÓ Windows): `wsl.exe -d <distro> -u root -- <bridge>
+/// --stdio --http --http-port <p> --device <d> --baud <b>`. A sessão wsl
+/// viva é o anchor da VM (KNOWN_ISSUES #42) — nenhum holder extra, nenhuma
+/// porta TCP: frames vão pelo stdout do pipe, o HTTP/SSE sai da MESMA
+/// leitura serial publicada no SharedState do bridge.
+#[cfg(windows)]
+fn spawn_direct_client(conf: &Conf) -> Option<ClientSession> {
+    // Bridge orfao de uma GUI anterior morta a forca: o wsl.exe do Windows
+    // pode ja ter sumido (reap do pidfile sem alvo) com a sessao da VM e o
+    // bridge vivos — dois leitores na serial dividem os bytes dos scans.
+    // Antes de subir o nosso, derruba qualquer xemonitor-bridge residual
+    // da distro (sessao curta propria; nao toca em outras distros).
+    // pkill direto (argv limpo): `sh -c 'kill -9 $(pidof ...)'` se perde
+    // no parsing de argumentos do wsl.exe e nao mata ninguem (bug visto em
+    // teste). O padrao "xemonitor" casa o comm truncado (15 chars:
+    // "xemonitor-bridg") no regex do pkill/busybox.
+    let _ = hidden_command("wsl.exe")
+        .args([
+            "-d",
+            &conf.wsl_distro,
+            "-u",
+            &conf.wsl_user,
+            "--",
+            "pkill",
+            "-9",
+            "xemonitor",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut bridge = hidden_command("wsl.exe")
+        .arg("-d")
+        .arg(&conf.wsl_distro)
+        .arg("-u")
+        .arg(&conf.wsl_user)
+        .arg("--")
+        .arg(&conf.bridge_path)
+        .arg("--stdio")
+        .arg("--http")
+        .arg("--http-port")
+        .arg(conf.http_port.to_string())
+        .arg("--device")
+        .arg(&conf.serial_device)
+        .arg("--baud")
+        .arg(&conf.baud)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut bridge_out = bridge.stdout.take()?;
+    let client = hidden_command(&conf.client_path)
+        .arg("--stdin")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut client = match client {
+        Ok(c) => c,
+        Err(_) => {
+            let _ = bridge.kill();
+            let _ = bridge.wait();
+            return None;
+        }
+    };
+    let mut client_in = match client.stdin.take() {
+        Some(s) => s,
+        None => {
+            let _ = client.kill();
+            let _ = bridge.kill();
+            return None;
+        }
+    };
+    // Cópia bridge.stdout -> cliente.stdin (a thread morre no EOF de um dos
+    // lados e solta o handle do outro, fechando o ciclo limpo).
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match bridge_out.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if client_in.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                    let _ = client_in.flush();
+                }
+            }
+        }
+    });
+    let pids = vec![bridge.id(), client.id()];
+    track_pids(&pids);
+    Some(ClientSession {
+        client,
+        bridge: Some(bridge),
+        pids,
+    })
+}
+
+fn spawn_client_session(conf: &Conf) -> Option<ClientSession> {
     kill_stale_client();
-    std::process::Command::new(&conf.client_path)
+    // Direto só existe no Windows (wsl.exe); no Linux este bloco nem
+    // compila e o caminho TCP abaixo segue byte-a-byte o anterior.
+    #[cfg(windows)]
+    if conf.transport == "direct" {
+        return spawn_direct_client(conf);
+    }
+    let child = hidden_command(&conf.client_path)
         .arg("--tcp")
         .arg(format!("{}:{}", conf.tcp_host, conf.tcp_port))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .ok()
+        .ok()?;
+    let pids = vec![child.id()];
+    track_pids(&pids);
+    Some(ClientSession {
+        client: child,
+        bridge: None,
+        pids,
+    })
 }
 
 // ---------------------------------------------------------------- msg
@@ -1128,7 +1510,7 @@ impl ksni::Tray for TrayMenu {
             StandardItem {
                 label: repair,
                 activate: std::boxed::Box::new(move |_t| {
-                    let ok = std::process::Command::new("bash")
+                    let ok = hidden_command("bash")
                         .arg("/usr/local/bin/run_xemonitor.sh")
                         .arg("--repair")
                         .stdout(std::process::Stdio::null())
@@ -1449,10 +1831,13 @@ fn build_ui(app: &Application) {
             }
             let mut backoff = 2u64;
             loop {
-                match spawn_client(&conf) {
-                    Some(mut child) => {
+                match spawn_client_session(&conf) {
+                    Some(mut session) => {
                         let _ = tx.send(Msg::ClientRunning);
-                        let _ = child.wait();
+                        while !session.exited() {
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                        }
+                        session.shutdown();
                     }
                     None => {}
                 }
@@ -1471,7 +1856,11 @@ fn build_ui(app: &Application) {
     let win_c = window.clone();
     let tx_c = tx.clone();
     let app_c = app.clone();
-    let client_target = format!("{} --tcp {}:{}", conf.client_path, conf.tcp_host, conf.tcp_port);
+    let client_target = if conf.transport == "direct" {
+        format!("{} --stdin (wsl -d {})", conf.client_path, conf.wsl_distro)
+    } else {
+        format!("{} --tcp {}:{}", conf.client_path, conf.tcp_host, conf.tcp_port)
+    };
     let t_c = Arc::clone(&t);
     gtk4::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
         loop {
@@ -1521,6 +1910,9 @@ fn build_ui(app: &Application) {
                     // (senão ele fica fantasma na bandeja até o próximo hover).
                     #[cfg(windows)]
                     stop_tray();
+                    // Sem órfãos: cliente/pipe não podem sobreviver à GUI
+                    // (bridge ocioso seguraria VM WSL + serial).
+                    kill_spawned_pids();
                     app_c.quit();
                 }
                 Ok(Msg::CopyNow) => {
@@ -1592,15 +1984,27 @@ fn build_ui(app: &Application) {
         let tx = tx.clone();
         let t_b = Arc::clone(&t);
         btn_client.connect_clicked(move |_| {
+            // O worker é o ÚNICO dono do ciclo spawn/monitor: com
+            // auto_start ligado, matar o par atual já agenda o respawn
+            // (um segundo spawn aqui criaria DOIS clientes — no modo
+            // direto, dois leitores disputando a serial). Com o
+            // auto_start desligado o worker não roda: aí sim o botão
+            // spawna a sessão (destacada; os PIDs rastreados permitem
+            // encerrá-la num próximo clique).
             kill_stale_client();
-            if spawn_client(&conf).is_some() {
+            let started = if conf.auto_start {
+                true
+            } else {
+                spawn_client_session(&conf).is_some()
+            };
+            if started {
                 let _ = tx.send(Msg::Status(t_b.get("client_started").into(), true));
             }
         });
     }
     {
         btn_backup.connect_clicked(move |_| {
-            let _ = std::process::Command::new("xdg-open")
+            let _ = hidden_command("xdg-open")
                 .arg(scans_backup_path())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -1648,7 +2052,7 @@ fn build_ui(app: &Application) {
 /// Reparo de 1 clique: `run_xemonitor.sh --repair [--factory]` em thread;
 /// o resultado chega via Msg::RepairDone (a GUI NÃO é tocada pelo repair).
 fn run_repair(factory: bool, tx: std::sync::mpsc::Sender<Msg>, t: &I18n) {
-    let mut cmd = std::process::Command::new("bash");
+    let mut cmd = hidden_command("bash");
     cmd.arg(entrypoint_path()).arg("--repair");
     if factory {
         cmd.arg("--factory");
@@ -1675,7 +2079,7 @@ fn run_repair(factory: bool, tx: std::sync::mpsc::Sender<Msg>, t: &I18n) {
 /// o bridge é reconciliado/reiniciado e o health valida. Resultado via
 /// Msg::RepairDone. Nunca escreve a conf direto (dono: entrypoint).
 fn run_apply(args: &[String], tx: std::sync::mpsc::Sender<Msg>, _t: &I18n) {
-    let mut cmd = std::process::Command::new("bash");
+    let mut cmd = hidden_command("bash");
     cmd.arg(entrypoint_path()).arg("--set");
     for a in args {
         cmd.arg(a);
@@ -1933,7 +2337,7 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     let lang_c = lang_combo.clone();
     b_lang.connect_clicked(move |_| {
         let Some(lang) = lang_c.active_id().map(|s| s.to_string()) else { return };
-        let ok = std::process::Command::new("bash")
+        let ok = hidden_command("bash")
             .arg(entrypoint_path())
             .arg("--set")
             .arg(format!("lang={lang}"))
@@ -1943,12 +2347,13 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
             .unwrap_or(false);
         if ok {
             let _ = tx_l.send(Msg::Status("[OK] idioma salvo; reiniciando GUI...".into(), true));
-            let _ = std::process::Command::new("bash")
+            let _ = hidden_command("bash")
                 .arg("-c")
                 .arg("sleep 0.5; setsid /usr/local/bin/xemonitor-gui --replace --bridge-ready >/dev/null 2>&1 &")
                 .spawn();
             // encerra a instância atual (o novo processo toma o lugar)
             gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(700), || {
+                kill_spawned_pids();
                 std::process::exit(0);
             });
         } else {

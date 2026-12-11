@@ -16,6 +16,17 @@
   confirmação simples. Helpers e numeração vivem em
   `xemonitor-core::paths` (`list_scans_files`, `next_archive_index`,
   `scan_codes_from_text`), com testes.
+- **Instalador Windows MSI (WiX v5) completo, sem nenhum `.cmd/.bat/.ps1`**
+  — custom actions como exe auxiliar .NET 4.8 impersonadas (import do
+  miniroot Alpine 0.8.20.045 no WSL, attach USB, tarefas de logon, conf),
+  GUI GTK4 + runtime (60 DLLs) em `{app}`, desinstalação simétrica
+  preservando distro/dados. Deploy padrão Windows vira **modo direto**:
+  a GUI lança `wsl.exe -- bridge --stdio --http` + cliente `--stdin`
+  (a sessão-pipe ancora a VM — KNOWN_ISSUES #42) e **nenhum terminal em
+  branco** abre (filhos console com `CREATE_NO_WINDOW`). Bridge ganha
+  `--stdio --http` (mesma leitura serial p/ pipe e HTTP/SSE) e watchdog
+  de stdout no modo stdio. Protocolo de reboot:
+  `docs/restart-test-protocol.md`.
 
 ### Fixed
 
@@ -28,6 +39,11 @@
   15s, reconexão só em erro real/2 timeouts, e teste de regressão
   `sse_subscribe_does_not_replay_last_scan`. Scans repetidos continuam
   registrados (cada leitura física conta).
+- **Instalador MSI: tarefas não disparavam no logon** (KNOWN_ISSUES #43)
+  — `Triggers.Create(1)` é TimeTrigger (logon = 9); somado a
+  `AllowSameVersionUpgrades` ausente (produtos side-by-side acumulados)
+  e `RemoveAll` disparando em maintenance/reinstall. Corrigidos e
+  provados na matriz install → maintenance → major upgrade.
 
 ### Added
 

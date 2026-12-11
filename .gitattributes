@@ -12,3 +12,7 @@
 *.zip binary
 *.gz  binary
 *.tar binary
+
+# Scripts que rodam dentro do WSL/Linux: LF obrigatorio (shebang quebra com CRLF)
+*.sh text eol=lf
+openrc/xemonitor-bridge text eol=lf

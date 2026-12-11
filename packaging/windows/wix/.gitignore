@@ -1,0 +1,6 @@
+# Staging gerado pelo build_msi.ps1 (DLLs copiadas do msys2 nesta pasta)
+gtk/
+# Build do InstallActions (dotnet)
+InstallActions/bin/
+InstallActions/obj/
+InstallActions/build/
