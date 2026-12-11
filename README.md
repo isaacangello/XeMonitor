@@ -128,6 +128,12 @@ The official installer will be a **WiX v5 MSI with C# custom actions** (no `.cmd
 files) — plan and acceptance criteria in
 [docs/windows-installer-wix-plan.md](docs/windows-installer-wix-plan.md).
 
+> **WSL distro name is fixed: `Alpine`.** The MSI imports the miniroot under that
+> name, and `usbipd attach --wsl` only ever attaches to the **default** distro
+> (usbipd 5.x has no `--distribution`), so the name cannot be changed. Attach by
+> hardware id (`--hardware-id 1a86:7523`), never by a persisted GUID. See
+> [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) #41.
+
 ## Build
 
 The whole runtime is **Rust** (workspace in `crates/`; `xemonitor-core` is shared

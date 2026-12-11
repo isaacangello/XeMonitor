@@ -128,6 +128,12 @@ GUI, tarefas agendadas) e inicia o fluxo. Guia em
 um **MSI WiX v5 com custom actions em C#** (sem nenhum `.cmd`) — plano e critérios
 de aceite em [docs/windows-installer-wix-plan.md](docs/windows-installer-wix-plan.md).
 
+> **O nome da distro WSL é fixo: `Alpine`.** O MSI importa o miniroot com **esse
+> nome**, e o `usbipd attach --wsl` só attacha na distro **padrão** (o usbipd 5.x
+> não tem `--distribution`) — por isso o nome não pode ser trocado. Attach por
+> hardware id (`--hardware-id 1a86:7523`), nunca por GUID persistido. Ver
+> [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) #41.
+
 ## Compilar
 
 Todo o runtime é **Rust** (workspace em `crates/`; `xemonitor-core` concentra o

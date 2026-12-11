@@ -610,3 +610,23 @@ necessária. Se um sintoma reaparecer, consulte primeiro esta lista.
   idle 3min → backup do dia sem linhas novas.
 - **Refs**: scans-2026-12-08.log (20:17→20:19 a cada ~32s);
   diagnóstico na sessão 2026-12-08.
+## 41. WSL — usbipd attach só vai para a DISTRO PADRÃO (o nome da distro não é livre)
+- **Sintoma**: o CH340 estava "Shared" (bindado) mas `/dev/ttyUSB0` **não existia**
+  no WSL — o bridge rodava e lia zero bytes. `usbipd attach --distribution Alpine`
+  falha com *"Unrecognized command or argument"* no usbipd 5.3.0.
+- **Causa raiz**: `usbipd attach --wsl --busid <X>` attacha **sempre na distro
+  padrão** do WSL. Não existe `--distribution` no usbipd 5.x — a flag foi
+  inventada por nós ao planejar o instalador.
+- **Consequência para o projeto**: o **nome da distro do XeMonitor é fixo**: é
+  `Alpine`. É o que o `bridge_ctl.bat` usa (`distro=Alpine`), o que o instalador
+  MSI importa e o que toda a documentação cita. **Não** renomear para
+  `XeMonitor` (nem qualquer outro nome) sem atualizar AGENTS.md, READMEs,
+  `bridge_ctl.bat` e o instalador juntos.
+- **Attach por HARDWARE-ID, nunca por GUID persistido**: o GUID persistido
+  (`usbipd persist`) pode apontar para **outra** instância do mesmo CH340 — caso
+  real 2026-12-10: GUID de um `USB-SERIAL CH340 (COM8)` enquanto o scanner
+  físico era o `COM6`. Use `usbipd attach --wsl --hardware-id 1a86:7523`.
+- **Anti-regra**: ao planejar/instalar, (1) conferir `/dev/ttyUSB0` **dentro** da
+  distro (não apenas `usbipd list` mostrar "Attached"), e (2) nunca trocar o nome
+  da distro "por estética" — quebra o attach por usbipd e a doc.
+- **Refs**: sessão 2026-12-10 (Windows/WSL2 Alpine; usbipd 5.3.0).

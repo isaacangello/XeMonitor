@@ -172,7 +172,11 @@ wsl -d Alpine -u root systemctl status docker
 ## Ambiente
 - Zig **0.16.0** em `C:\zig\zig-x86_64-windows-0.16.0\` (Windows); **0.16.0** no WSL; CachyOS (dev/teste Linux)
 - libserialport em `C:\msys64\ucrt64\`
-- WSL2 distro **Alpine** (nome: `Alpine`, **OpenRC**, **musl**) — padrão; **Arch** (nome: `Arch`) mantido como fallback legacy, systemd rodando, Docker ativo
+- WSL2 distro **Alpine** (nome: `Alpine`, **OpenRC**, **musl**) - padrão; **Arch** (nome: `Arch`) mantido como fallback legacy, systemd rodando, Docker ativo
+- **NOME DA DISTRO WSL É FIXO: `Alpine`** (não inventar `XeMonitor` nem outro). O instalador MSI importa o
+  miniroot com **esse nome**, o `bridge_ctl.bat` usa `distro=Alpine` e o `usbipd attach --wsl`
+  **só attacha na distro padrão** (não existe `--distribution` no usbipd 5.x) — por isso o nome
+  não é livre (ver KNOWN_ISSUES #41).
 - **CachyOS** (Linux host de dev/teste): Wayland + ydotool (`/run/user/1000/.ydotool_socket`), bridge via **unit systemd de usuário** `~/.config/systemd/user/xemonitor-bridge.service` com `ExecStart=/usr/bin/sg uucp -c '...bridge'` (wrapper dispensa re-login; sessão antiga não herdou grupo `uucp`)
 - usbipd em `C:\Program Files\usbipd-win\usbipd.exe` (nem sempre no PATH)
 - `gh` (GitHub CLI) em `C:\Program Files\GitHub CLI\gh.exe`
