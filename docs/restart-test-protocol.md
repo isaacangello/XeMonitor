@@ -101,4 +101,4 @@ pwsh -File "C:\Program Files\XeMonitor\scripts\verify_after_reboot.ps1" -Phase P
 
 | Data | Máquina | Pré-voo | Pós-boot | Scan físico | Notas |
 |---|---|---|---|---|---|
-| 2026-12-11 | DESKTOP-J7O3IHU | 8/8 PASS | ⏳ pendente | ⏳ pendente | protocolo criado; reboot a executar |
+| 2026-12-11 | DESKTOP-J7O3IHU | 8/8 PASS | PASS | PASS | reboot executado e confirmado pelo usuário; `-Phase Post` PASS (boot 11:01, tarefas 11:03, GUI+cliente vivos, health 200, CH340 Attached, bridge único pid 29, pidfile OK); scan físico OK com Notepad **sem privilégio** (não elevado) |
