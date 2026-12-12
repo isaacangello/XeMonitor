@@ -760,6 +760,14 @@ necessária. Se um sintoma reaparecer, consulte primeiro esta lista.
   sent`, sem `[error]`). Pendente apenas a prova de reboot/logon real
   desta build (as tarefas foram disparadas manualmente; a cadeia de
   boot inteira com tarefas Limited ainda não foi exercitada num logon).
+  Reforço no mesmo dia: após reboot com estado zerado (Alpine
+  desregistrada + GUI desinstalada; checagem negativa limpa — nada
+  ressuscitou), nova instalação interativa **do zero** importou o
+  miniroot de verdade (bridge 045), criou as tarefas e repetiu o
+  `-Phase Pre` 9/9 com snapshot salvo. Nota: `XeMonitor-USB-Attach`
+  com resultado 1 quando o CH340 **já está Attached** é falso-negativo
+  conhecido (o `usbipd attach` retorna erro nesse caso) — a verdade de
+  campo é `Attached` + `/dev/ttyUSB0` na Alpine.
 
   **Lição**: testar o caminho interativo de verdade (duplo clique); todo
   teste anterior mascarava o bug lançando o MSI elevado. CA impersonada
