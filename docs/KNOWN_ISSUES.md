@@ -749,7 +749,13 @@ necessária. Se um sintoma reaparecer, consulte primeiro esta lista.
   elevado, anexou o CH340 com exit 0 (quem faz a parte privilegiada é o
   serviço usbipd). **Correção**: tarefa USB com `RunLevel=0` (Limited,
   igual à da GUI); catches de Schedule agora logam a exceção completa.
-  MSI corrigido sha256 `A7DC281F…` — **pendente** a prova de reinstalação.
+  MSI corrigido sha256 `A7DC281F…` (bridge 0.8.20.045). **Prova**
+  (2026-12-12): instalação **interativa** por duplo clique concluída —
+  `ScheduleUsbAttach`/`ScheduleApp` "Tarefa criada", XML com
+  LogonTrigger e as 2 ações na ordem certa; disparo manual das tarefas:
+  USB result `0` com CH340 `Attached` + `/dev/ttyUSB0` na Alpine (runtime
+  Limited provado), App sobe GUI+cliente, health 200, bridge único,
+  `-Phase Pre` 9/9 PASS. Resta só o scan físico do usuário.
 
   **Lição**: testar o caminho interativo de verdade (duplo clique); todo
   teste anterior mascarava o bug lançando o MSI elevado. CA impersonada
