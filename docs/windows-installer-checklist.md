@@ -165,3 +165,20 @@ MSI se a versão do tarball ≠ `VERSION`.
 - Contador do bridge é estado local por máquina (`target/.bridge_build`
   gitignored): semear do último valor conhecido (tarball/doc) ao trocar
   de máquina, senão a identidade regride (041 do Linux → 042).
+- CAs de configuração (Import/Attach/agendamento) são **idempotentes**:
+  rodam também em repair/maintenance (`NOT REMOVE`), nunca no uninstall.
+  `NOT Installed` nelas fez um reinstall virar maintenance e terminar sem
+  a tarefa USB (clean-room 2026-12-12). `WriteConf` fica `NOT Installed`
+  para não sobrescrever um `transport=tcp` manual em repair.
+- Agendamento **falha alto**: `Return="check"` + `Main` retorna 1 +
+  assert pós-registro (`GetTask`). Engolir erro de tarefa = install "OK"
+  sem scanner após o reboot.
+- Tarefa USB com **duas ações sequenciais**: (1) `wsl -d Alpine -- true`
+  aquece a VM; (2) `usbipd attach --wsl --hardware-id 1a86:7523`. Sem
+  warm-up, o attach no logon falhava (`Result=1`, CH340 `Shared`) com a
+  distro padrão parada; health 200 + bridge no ar era falso positivo sem
+  `/dev/ttyUSB0` dentro da Alpine — o `verify_after_reboot.ps1` checa o
+  tty nas fases Pre e Post. A GUI também espera o tty antes de lançar o
+  bridge (bridge deviceless não escaneia).
+- `ARPPRODUCTICON=XeMonitorExe.ico` para o ícone do produto no ARP
+  (Programas e Recursos); sem isso aparece o ícone genérico do MSI.

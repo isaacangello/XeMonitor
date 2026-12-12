@@ -102,3 +102,4 @@ pwsh -File "C:\Program Files\XeMonitor\scripts\verify_after_reboot.ps1" -Phase P
 | Data | Máquina | Pré-voo | Pós-boot | Scan físico | Notas |
 |---|---|---|---|---|---|
 | 2026-12-11 | DESKTOP-J7O3IHU | 8/8 PASS | PASS | PASS | reboot executado e confirmado pelo usuário; `-Phase Post` PASS (boot 11:01, tarefas 11:03, GUI+cliente vivos, health 200, CH340 Attached, bridge único pid 29, pidfile OK); scan físico OK com Notepad **sem privilégio** (não elevado) |
+| 2026-12-12 | DESKTOP-J7O3IHU | 9/9 PASS | PASS | PASS | **clean-room** (desinstalar tudo → reboot negativo → install manual → reboot) expôs 2 bugs: tarefa USB ausente pós-install manual e attach Result=1 no boot frio — corrigidos e reprovados aqui: MSI `0AC277E0…`, boot 12:07, USB Result=0 às 12:09 (warm-up Alpine + attach), tty ok, bridge único pid 65, scan pós-boot `7898405966679` injected+enter; ícone do produto visível no `appwiz.cpl` |

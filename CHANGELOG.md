@@ -44,6 +44,18 @@
   `AllowSameVersionUpgrades` ausente (produtos side-by-side acumulados)
   e `RemoveAll` disparando em maintenance/reinstall. Corrigidos e
   provados na matriz install → maintenance → major upgrade.
+- **Clean-room final do instalador** (KNOWN_ISSUES #43, addendum
+  2026-12-12) — desinstalar tudo → reboot negativo → install manual →
+  reboot expôs: tarefa `XeMonitor-USB-Attach` ausente após install manual
+  (CAs com `NOT Installed` puladas em maintenance + erro engolido) e
+  attach `Result=1` no boot a frio (corrida com o aquecimento da Alpine).
+  Correções: CAs Import/Attach/Schedule idempotentes com `NOT REMOVE`;
+  agendamento com `Return="check"` + assert pós-registro; tarefa USB com
+  duas ações sequenciais (warm-up `wsl -d Alpine -- true` + attach por
+  hardware-id); GUI espera `/dev/ttyUSB0` na distro antes do bridge;
+  `verify_after_reboot.ps1` checa o tty (Pre/Post); `ARPPRODUCTICON` para
+  o ícone no ARP. Provado: `-Phase Post` PASS 10/10 em boot a frio (USB
+  Result=0, tty ok, bridge único) + scan físico pós-boot injetado.
 
 ### Added
 

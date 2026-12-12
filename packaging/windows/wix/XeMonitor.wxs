@@ -35,6 +35,10 @@
     <Property Id="ARPNOREPAIR" Value="0" />
     <Property Id="ARPCOMMENTS" Value="Leitor de código de barras Honeywell 1900 (CH340) como teclado" />
     <Property Id="ARPNOMODIFY" Value="1" />
+    <!-- Icone do produto no ARP (Apagar/Desinstalar): referencia o <Icon>
+         XeMonitorExe.ico definido no fim deste arquivo. Sem isto o Windows
+         mostra o icone generico do MSI. -->
+    <Property Id="ARPPRODUCTICON" Value="XeMonitorExe.ico" />
 
     <!-- Fornecidos pelas custom actions (CustomActions.cs) no momento da instalação. -->
     <Property Id="APPLICATIONFOLDER" Secure="yes" />
@@ -84,14 +88,14 @@
                   BinaryRef="InstallActionsBinary"
                   ExeCommand="ScheduleUsbAttach &quot;[INSTALLFOLDER]xemonitor.exe&quot;"
                   Execute="deferred"
-                  Return="ignore" />
+                  Return="check" />
 
     <!-- Deferred: tarefa de logon GUI -->
     <CustomAction Id="ScheduleApp"
                   BinaryRef="InstallActionsBinary"
                   ExeCommand="ScheduleApp &quot;[INSTALLFOLDER]xemonitor.exe&quot;"
                   Execute="deferred"
-                  Return="ignore" />
+                  Return="check" />
 
     <!-- Deferred: grava conf -->
     <CustomAction Id="WriteConf"
@@ -277,19 +281,25 @@
               Before="InstallFiles"
               Condition="NOT Installed" />
 
-      <!-- Pós-instalação: configura WSL, attach, tarefas e conf -->
+      <!-- Pós-instalação: configura WSL, attach, tarefas e conf.
+           Import/attach/agendamento sao idempotentes e rodam tambem em
+           repair/maintenance (NOT REMOVE), nao so no install limpo
+           (NOT Installed): assim um reinstall sobre produto ja registrado
+           recria tarefas removidas na limpeza manual. No uninstall
+           (REMOVE=ALL) nenhuma roda. WriteConf fica NOT Installed para
+           nao sobrescrever um transport=tcp manual em repair. -->
       <Custom Action="ImportWSLDistro"
               After="InstallFiles"
-              Condition="NOT Installed" />
+              Condition="NOT REMOVE" />
       <Custom Action="AttachUsbNow"
               After="ImportWSLDistro"
-              Condition="NOT Installed" />
+              Condition="NOT REMOVE" />
       <Custom Action="ScheduleUsbAttach"
               After="AttachUsbNow"
-              Condition="NOT Installed" />
+              Condition="NOT REMOVE" />
       <Custom Action="ScheduleApp"
               After="ScheduleUsbAttach"
-              Condition="NOT Installed" />
+              Condition="NOT REMOVE" />
       <Custom Action="WriteConf"
               After="ScheduleApp"
               Condition="NOT Installed" />

@@ -1324,6 +1324,34 @@ fn spawn_direct_client(conf: &Conf) -> Option<ClientSession> {
         .stderr(std::process::Stdio::null())
         .status();
     std::thread::sleep(std::time::Duration::from_millis(300));
+    // Boot a frio: a tarefa USB aquece a Alpine e anexa o CH340 em paralelo
+    // ao logon, mas o bridge nao pode subir antes de a serial existir —
+    // bridge iniciado sem /dev/ttyUSB0 fica deviceless (HTTP no ar,
+    // nenhum scan; visto em teste de reboot). Espera so de leitura, ate
+    // ~20-40s; se a serial nao aparecer (scanner desligado), segue e o
+    // proximo respawn repete a espera.
+    for _ in 0..40 {
+        let ok = hidden_command("wsl.exe")
+            .args([
+                "-d",
+                &conf.wsl_distro,
+                "-u",
+                &conf.wsl_user,
+                "--",
+                "test",
+                "-e",
+                &conf.serial_device,
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
     let mut bridge = hidden_command("wsl.exe")
         .arg("-d")
         .arg(&conf.wsl_distro)

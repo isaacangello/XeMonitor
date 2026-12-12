@@ -64,8 +64,8 @@ internal static class Program
                 case "DetectAndRemoveInno": return DetectAndRemoveInno() ? 0 : 0;
                 case "ImportWSLDistro":     return ImportWSLDistro() ? 0 : 1;
                 case "AttachUsbNow":        return AttachUsbNow() ? 0 : 0;
-                case "ScheduleUsbAttach":   return ScheduleUsbAttach() ? 0 : 0;
-                case "ScheduleApp":         return ScheduleApp() ? 0 : 0;
+                case "ScheduleUsbAttach":   return ScheduleUsbAttach() ? 0 : 1;
+                case "ScheduleApp":         return ScheduleApp() ? 0 : 1;
                 case "WriteConf":           return WriteConf() ? 0 : 1;
                 case "RemoveAll":           return RemoveAll(removeWslData) ? 0 : 0;
                 default:
@@ -374,20 +374,29 @@ internal static class Program
             string usbipd = FindUsbipd();
             if (usbipd == null)
             {
-                Log("[ScheduleUsbAttach] usbipd.exe nao encontrado");
-                return true;
+                // Sem a tarefa de attach o scanner nao volta apos o reboot;
+                // falhar alto aqui (Return=check no WXS) e melhor que um
+                // install "OK" silenciosamente quebrado.
+                Log("[ScheduleUsbAttach] FALHA: usbipd.exe nao encontrado; tarefa nao criada");
+                return false;
             }
             RemoveScheduledTask("XeMonitor-USB-Attach");
+            string wslExe = Path.Combine(Environment.SystemDirectory, "wsl.exe");
+            if (!File.Exists(wslExe)) wslExe = "wsl.exe";
+            // Acao 1 aquece a Alpine (sobe a VM explicitamente na distro do
+            // bridge); acao 2 anexa o CH340. Sequenciais na mesma tarefa:
+            // sem depender da ordem entre tarefas nem da distro padrao.
             CreateLogonTask("XeMonitor-USB-Attach",
                 "XeMonitor - Attach CH340 USB ao WSL (Alpine)",
-                usbipd, "attach --wsl --hardware-id 1a86:7523", null, 1);
+                usbipd, "attach --wsl --hardware-id 1a86:7523", null, 1,
+                wslExe, "-d Alpine -u root -- true");
             Log("[ScheduleUsbAttach] Tarefa criada");
             return true;
         }
         catch (Exception ex)
         {
-            Log("[ScheduleUsbAttach] Erro (ignorado): " + ex.Message);
-            return true;
+            Log("[ScheduleUsbAttach] FALHA: " + ex.Message + " (instalacao abortada)");
+            return false;
         }
     }
 
@@ -398,8 +407,8 @@ internal static class Program
             string guiPath = Path.Combine(_installFolder, "xemonitor-gui.exe");
             if (!File.Exists(guiPath))
             {
-                Log("[ScheduleApp] GUI nao encontrada: " + guiPath);
-                return true;
+                Log("[ScheduleApp] FALHA: GUI nao encontrada: " + guiPath);
+                return false;
             }
             RemoveScheduledTask("XeMonitor-App");
             // RunLevel 0 = Limited (UIPI: /rl LIMITED) — GUI nao elevada injeta teclas.
@@ -411,8 +420,8 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            Log("[ScheduleApp] Erro (ignorado): " + ex.Message);
-            return true;
+            Log("[ScheduleApp] FALHA: " + ex.Message + " (instalacao abortada)");
+            return false;
         }
     }
 
@@ -637,7 +646,8 @@ internal static class Program
     }
 
     private static void CreateLogonTask(string name, string description, string path,
-        string arguments, string workingDir, int runLevel)
+        string arguments, string workingDir, int runLevel,
+        string firstPath = null, string firstArguments = null)
     {
         Type schType = Type.GetTypeFromProgID("Schedule.Service");
         dynamic sch = Activator.CreateInstance(schType);
@@ -654,6 +664,18 @@ internal static class Program
         trigger.Enabled = true;
         try { trigger.UserId = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value; }
         catch { }
+
+        // Acao opcional ANTES da principal (dependencia sequencial dentro da
+        // mesma tarefa — o Agendador executa as acoes em ordem): na tarefa
+        // USB, "wsl -d Alpine -- true" aquece a VM/Alpine antes do attach,
+        // eliminando a corrida do boot a frio (attach falhava Result=1 com
+        // a distro padrao parada; verificado em 2026-12-12).
+        if (!string.IsNullOrEmpty(firstPath))
+        {
+            dynamic first = taskDef.Actions.Create(0); // ExecAction
+            first.Path = firstPath;
+            if (!string.IsNullOrEmpty(firstArguments)) first.Arguments = firstArguments;
+        }
 
         dynamic action = taskDef.Actions.Create(0); // ExecAction
         action.Path = path;
@@ -683,6 +705,11 @@ internal static class Program
 
         dynamic root = sch.GetFolder("\\");
         root.RegisterTaskDefinition(name, taskDef, 6, null, null, 3, null); // CREATE_OR_UPDATE
+        // Pos-condicao assertiva: "nao lancou" nao basta — a tarefa tem que
+        // existir de verdade (bug: install terminava OK sem a tarefa USB).
+        dynamic check = root.GetTask(name);
+        if (check == null)
+            throw new InvalidOperationException("tarefa nao registrada: " + name);
     }
 
     private static string FindUsbipd()

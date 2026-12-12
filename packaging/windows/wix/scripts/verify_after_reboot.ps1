@@ -44,6 +44,13 @@ try {
     $bridgeVer = (wsl -d Alpine -u root -- /usr/local/bin/xemonitor-bridge --print-version 2>$null)
     $bridgePids = (wsl -d Alpine -u root -- pidof xemonitor-bridge 2>$null)
 } catch { }
+# Ground truth da serial DENTRO da Alpine: health 200 + bridge no ar nao
+# bastam (bridge deviceless passou assim num reboot com attach falho).
+$ttyOk = $false
+try {
+    & wsl -d Alpine -u root -- test -e /dev/ttyUSB0 2>$null
+    $ttyOk = ($LASTEXITCODE -eq 0)
+} catch { }
 
 if ($Phase -eq "Pre") {
     Check "conf auto_start/transport" ($conf["auto_start"] -eq "true" -and $conf["transport"] -eq "direct") `
@@ -54,6 +61,7 @@ if ($Phase -eq "Pre") {
     Check "servico usbipd" ($usbipdSvc -and $usbipdSvc.Status -eq "Running" -and $usbipdSvc.StartType -eq "Automatic") `
         ("status={0} start={1}" -f $usbipdSvc.Status, $usbipdSvc.StartType)
     Check "CH340 Attached" $attached "usbipd list 1a86:7523"
+    Check "ttyUSB0 na Alpine" $ttyOk "test -e /dev/ttyUSB0"
     Check "bridge na distro (1 pid)" ((@($bridgePids -split '\s+' | Where-Object { $_ }).Count) -eq 1) `
         ("versao={0} pids={1}" -f $bridgeVer, $bridgePids)
     foreach ($tn in "XeMonitor-App", "XeMonitor-USB-Attach") {
@@ -86,6 +94,7 @@ else {
         ("gui={0} cliente={1}" -f ($gui.Id -join ","), ($cli.Id -join ","))
     Check "health 9001 (bridge do pipe)" ($health -eq 200) "status=$health"
     Check "CH340 Attached" $attached "usbipd list 1a86:7523"
+    Check "ttyUSB0 na Alpine" $ttyOk "test -e /dev/ttyUSB0"
     $npids = @($bridgePids -split '\s+' | Where-Object { $_ })
     Check "bridge unico na distro" ($npids.Count -eq 1) ("versao={0} pids={1}" -f $bridgeVer, $bridgePids)
     # pidfile deve apontar para os PIDs vivos do par

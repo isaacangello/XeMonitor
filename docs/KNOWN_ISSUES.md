@@ -629,6 +629,13 @@ necessária. Se um sintoma reaparecer, consulte primeiro esta lista.
 - **Anti-regra**: ao planejar/instalar, (1) conferir `/dev/ttyUSB0` **dentro** da
   distro (não apenas `usbipd list` mostrar "Attached"), e (2) nunca trocar o nome
   da distro "por estética" — quebra o attach por usbipd e a doc.
+- **Revisão (2026-12-12)**: o **nome** continua fixo `Alpine` (o instalador
+  importa com esse nome e tudo chama `wsl -d Alpine`), mas **ser a distro
+  padrão deixou de ser requisito** no fluxo atual: a tarefa USB aquece a
+  Alpine explicitamente (`wsl -d Alpine -- true`, ação 1) antes do
+  `attach --wsl` (ação 2), e o boot a frio passou com `archlinux` como
+  padrão (tty presente, scan injetando). Sem o warm-up, o attach no logon
+  falhava com a padrão parada (Result=1) — ver addendum no #43.
 - **Refs**: sessão 2026-12-10 (Windows/WSL2 Alpine; usbipd 5.3.0).
 
 ## 42. WSL — VM desliga por idle e derruba o bridge (soak sem sessão ancorada = falso EOF)
@@ -707,3 +714,26 @@ necessária. Se um sintoma reaparecer, consulte primeiro esta lista.
   8/8 PASS. Reboot real: `docs/restart-test-protocol.md`.
 - **Refs**: `packaging/windows/wix/XeMonitor.wxs` + `InstallActions/Program.cs`
   (`CreateLogonTask`), 2026-12-11.
+- **Addendum clean-room (2026-12-12)**: o veredito final (desinstalar tudo →
+  reboot negativo → install manual → reboot) pegou mais dois defeitos:
+  (a) a instalação manual terminou **sem** `XeMonitor-USB-Attach` (só a
+  `XeMonitor-App` existia) — as CAs de agendamento estavam com
+  `Condition="NOT Installed"` e foram puladas no reinstall tratado como
+  maintenance, e o erro era engolido (`Return="ignore"` + catch que
+  retornava sucesso); (b) no boot a frio o attach retornou **Result=1**
+  (CH340 `Shared`, `/dev/ttyUSB0` ausente) com GUI/bridge/health OK —
+  falso positivo: o attach disparava junto com a GUI, antes de a Alpine
+  aquecer. **Correções**: Import/Attach/Schedule com `NOT REMOVE`
+  (idempotentes em repair/maintenance; nunca no uninstall); Schedule com
+  `Return="check"` + assert pós-registro (`GetTask`) — falha aborta o
+  install em vez de terminar OK sem tarefa; tarefa USB com **duas ações
+  sequenciais** (1: `wsl -d Alpine -- true` aquece a VM; 2: `usbipd
+  attach --wsl --hardware-id 1a86:7523`); a GUI espera `test -e
+  /dev/ttyUSB0` na distro antes de lançar o bridge; o
+  `verify_after_reboot.ps1` passou a checar o tty na Alpine (Pre e Post);
+  `ARPPRODUCTICON` para o ícone do produto no ARP. **Prova**: install
+  elevado exit 0 com as duas tarefas (USB com 2 ações na ordem certa),
+  simulação a frio (VM desligada → App sobe e espera → USB anexa) e
+  reboot real com `-Phase Post` **PASS 10/10** (USB Result=0, tty ok,
+  bridge único), scan físico pós-boot injetado e ícone visível no
+  `appwiz.cpl`. MSI final sha256 `0AC277E0…` (bridge 0.8.20.045).
