@@ -15,6 +15,13 @@ Linux (CI).
 
 ### Added
 
+- **Script de pré-requisitos** (`packaging/windows/install_prerequisites.ps1`)
+  — o MSI só verifica WSL/usbipd e aborta se faltarem; este script
+  prepara a máquina antes: instala winget (App Installer via
+  `aka.ms/getwinget`, fallback Loja), WSL2 (`wsl --install
+  --no-distribution`, com sinalização de reboot pendente) e usbipd-win
+  (via winget + serviço Automatic). Idempotente, auto-elevado, com modo
+  `-NoElevate` de somente verificação; códigos de saída 0/1/2.
 - **Copiar / Exportar / Zerar scans** (GUI + bandeja) — as duas primeiras
   ações entregam **só os códigos, um por linha, sem timestamp**: Copiar joga
   o segmento atual na área de transferência; Exportar abre um seletor com
