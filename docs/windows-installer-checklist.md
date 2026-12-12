@@ -72,6 +72,16 @@ MSI se a versão do tarball ≠ `VERSION`.
 - Dependências: Windows x64, elevado, .NET Framework 4.8
   (`NDP\v4\Full` Release ≥ 528040), WSL2 funcional, `usbipd.exe`
   presente, disco ≥ 1 GB livre (VHDX do WSL).
+- **Dependência faltando?** Rode antes do MSI
+  `packaging/windows/install_prerequisites.ps1` (auto-elevado,
+  idempotente; `-NoElevate` só verifica): instala winget (App
+  Installer), WSL2 (`wsl --install --no-distribution`) e usbipd-win
+  (via winget + serviço Automatic). O MSI **só verifica** essas
+  dependências no `PreflightChecks` e aborta se faltarem — ele não as
+  instala. Se o script pedir reboot ou instalação pela Microsoft
+  Store, faça o passo e rode-o de novo (exit `2` = ação manual
+  pendente). O script **não** instala a distro Alpine nem o
+  XeMonitor: isso continua sendo papel do MSI.
 - Scanner CH340: apenas informativo (bridge fica em retry).
 - **Falha bloqueante → aborta sem tocar no sistema** (log em
   `%ProgramData%\XeMonitor\install-actions.log`).

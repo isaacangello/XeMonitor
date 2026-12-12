@@ -1,13 +1,32 @@
 # Instalador Windows — estado atual e plano
 
-> Status: **Inno Setup removido na v0.8.17**. O instalador oficial do Windows
-> será um **MSI WiX v5** com custom actions em C#/DTF e **nenhum `.cmd`** —
+> Status: **Inno Setup removido na v0.8.17**; o instalador oficial do Windows
+> é o **MSI WiX v5** (sem nenhum `.cmd`) publicado desde a **v0.8.21** —
 > plano completo, arquitetura e critérios de aceite em
 > [`windows-installer-wix-plan.md`](windows-installer-wix-plan.md).
 >
-> Até o MSI existir, o deploy no Windows continua pelo **fluxo de transição**
-> descrito abaixo (`packaging/windows/install_windows.bat`), que é o mesmo
-> caminho que o WiX vai absorver.
+> O **fluxo de transição** (`packaging/windows/install_windows.bat`) segue
+> disponível como caminho legado/manual; o deploy padrão é o MSI.
+
+## Pré-requisitos (antes do MSI)
+
+O MSI **não instala dependências**: o `PreflightChecks` apenas as verifica
+(Windows x64, .NET Framework 4.8, WSL2 funcional, `usbipd.exe` presente) e
+aborta sem tocar no sistema se algo faltar. Para preparar uma máquina nova,
+rode antes do MSI:
+
+```powershell
+pwsh -ExecutionPolicy Bypass -File .\packaging\windows\install_prerequisites.ps1
+```
+
+O script se auto-eleva (UAC), é idempotente e instala, nesta ordem:
+**winget** (App Installer via `aka.ms/getwinget`, com fallback para a
+Microsoft Store), **WSL2** (`wsl --install --no-distribution`, com fallback
+DISM e sinalização de reboot pendente) e **usbipd-win** (via winget, com o
+serviço Automatic/Running). Códigos de saída: `0` tudo pronto · `1` algo
+faltando · `2` ação manual pendente (reboot ou Loja — faça o passo e rode de
+novo). Com `-NoElevate` ele só verifica, sem instalar nada. Ele **não**
+instala a distro Alpine nem o XeMonitor — isso é papel do MSI.
 
 ## Situação hoje
 
@@ -16,8 +35,9 @@
 | Cliente Windows (`xemonitor.exe`, `SendInput`) | ✅ **Rust nativo**, buildado pelo CI (`windows-latest`, `-p xemonitor --target x86_64-pc-windows-msvc`) e publicado como `xemonitor-windows-x86_64.zip` desde a v0.8.16 |
 | Bridge (leitor serial no WSL) | ✅ Rust, dentro do **miniroot** Alpine/OpenRC (`packaging/windows/miniroots/alpine-bridge-*.tar.gz`) |
 | Deploy transição | `packaging/windows/install_windows.bat` (auto-eleva) + `start_*.cmd` + `scripts/bridge_ctl.bat` |
-| GUI Windows nativa | ⏳ fase 2b (a GUI atual é GTK4/Linux; no Windows o app principal é o cliente + bandeja Win32) |
-| Instalador MSI | ⏳ WiX v5 + custom actions C# (depende de .NET SDK 8 + `dotnet tool install -g wix`) |
+| GUI Windows | ✅ **GTK4 empacotada no MSI** (60 DLLs do runtime em `{app}`); app principal no Windows, janela + bandeja |
+| Instalador MSI | ✅ **WiX v5** + custom actions .NET 4.8, publicado desde a v0.8.21 (validado em ciclo completo do zero → reboot → scan) |
+| Pré-requisitos da máquina | `packaging/windows/install_prerequisites.ps1` (winget/WSL2/usbipd-win antes do MSI — ver seção acima) |
 
 ## Fluxo de transição (`packaging/windows/`)
 

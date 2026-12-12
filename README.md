@@ -111,6 +111,13 @@ Local alternative (developer): `cargo build --release` → `target/release/xemon
 
 ### Windows
 
+> **Prerequisites (fresh machine, before the MSI):** run
+> `packaging\windows\install_prerequisites.ps1` (elevated; `-NoElevate` to
+> only check). It installs **winget**, **WSL2** and **usbipd-win** — the MSI
+> only *verifies* these (`PreflightChecks`) and aborts if they are missing;
+> importing the `Alpine` miniroot distro is the installer's own job. See
+> [docs/windows-installer.md](docs/windows-installer.md).
+
 1. Build the Windows client with the native MSVC toolchain:
    `cargo build --release -p xemonitor --target x86_64-pc-windows-msvc`
    (produces `target\x86_64-pc-windows-msvc\release\xemonitor.exe`; the GUI is

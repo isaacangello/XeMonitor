@@ -111,6 +111,13 @@ Alternativa local (desenvolvedor): `cargo build --release` → `target/release/x
 
 ### Windows
 
+> **Pré-requisitos (máquina nova, antes do MSI):** rode
+> `packaging\windows\install_prerequisites.ps1` (elevado; `-NoElevate` só
+> verifica). Ele instala **winget**, **WSL2** e **usbipd-win** — o MSI apenas
+> *verifica* essas dependências (`PreflightChecks`) e aborta se faltarem;
+> importar a distro `Alpine` a partir do miniroot é papel do próprio
+> instalador. Ver [docs/windows-installer.md](docs/windows-installer.md).
+
 1. Compile o cliente com o toolchain MSVC nativo:
    `cargo build --release -p xemonitor --target x86_64-pc-windows-msvc`
    (gera `target\x86_64-pc-windows-msvc\release\xemonitor.exe`; a GUI é distribuída

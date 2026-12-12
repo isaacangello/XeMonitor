@@ -70,9 +70,9 @@ scripts/uninstall_autostart.bat   → remove as tarefas agendadas
 systemd/xemonitor-bridge.service  → unit systemd do bridge (sistema)
 systemd/xemonitor-gui.service     → unit systemd de usuário opcional do GUI (autostart é o padrão)
 openrc/xemonitor-bridge            → init script OpenRC do bridge (padrão no Alpine WSL)
-packaging/windows/                → deploy Windows: install_windows.bat + start_bridge.cmd + start_xemonitor.cmd (fluxo de transição; Inno/ISCC REMOVIDOS na v0.8.17) + miniroots versionados do bridge
+packaging/windows/                → deploy Windows: install_prerequisites.ps1 (winget/WSL2/usbipd-win antes do MSI; idempotente, -NoElevate só verifica) + install_windows.bat + start_bridge.cmd + start_xemonitor.cmd (fluxo de transição; Inno/ISCC REMOVIDOS na v0.8.17) + miniroots versionados do bridge
 packaging/windows/udev/           → regra udev CH340 (60-persistent-serial.rules; arquivo separado, copiado via DrvFS)
-packaging/windows/wix/            → (planejado) fontes do instalador MSI WiX v5 + custom actions C# (DTF) — ver docs/windows-installer-wix-plan.md
+packaging/windows/wix/            → fontes do instalador MSI WiX v5 + custom actions .NET 4.8 (exe auxiliar type-38) — ver docs/windows-installer-wix-plan.md
 install.sh                        → instalador Linux (curl | bash): release + udev + grupos + serviço
 uninstall.sh                      → fonte do desinstalador Linux (--purge remove config+logs);
                                     empacotado no release como /usr/local/bin/xemonitor-uninstall
