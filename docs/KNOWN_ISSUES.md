@@ -757,9 +757,11 @@ necessária. Se um sintoma reaparecer, consulte primeiro esta lista.
   Limited provado), App sobe GUI+cliente, health 200, bridge único,
   `-Phase Pre` 9/9 PASS. Scan físico confirmado pelo usuário no editor
   não elevado (log: `[scan] '7898405966679'` → `injected` → `enter
-  sent`, sem `[error]`). Pendente apenas a prova de reboot/logon real
-  desta build (as tarefas foram disparadas manualmente; a cadeia de
-  boot inteira com tarefas Limited ainda não foi exercitada num logon).
+  sent`, sem `[error]`). **Prova de reboot/logon real concluída** no
+  mesmo dia: boot 15:24 → tarefas Limited às 15:26 (USB result `0`) →
+  `-Phase Post` **10/10** → scan físico pós-boot confirmado no log —
+  ciclo completo do zero (reboot negativo → install interativa →
+  scan → reboot → Post) aprovado.
   Reforço no mesmo dia: após reboot com estado zerado (Alpine
   desregistrada + GUI desinstalada; checagem negativa limpa — nada
   ressuscitou), nova instalação interativa **do zero** importou o
