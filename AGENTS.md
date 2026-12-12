@@ -190,6 +190,23 @@ wsl -d Alpine -u root systemctl status docker
 - **build-windows**: `windows-latest` → Rust estável (`-p xemonitor --target x86_64-pc-windows-msvc`) → `xemonitor-windows-x86_64.zip` (cliente Windows nativo em Rust, já ativo). Instalador **.msi via WiX v5** = fase planejada (docs/windows-installer-wix-plan.md).
 - **release**: `needs: [build-linux, build-windows]` → `ubuntu-22.04` → baixa artifacts → `softprops/action-gh-release@v2` → publica release com ambos artefatos
 
+## Padrão de desenvolvimento (branches) — decidido 2026-12-12
+- **`main` é limpa e estável** (ou muito próximo disso): **nunca commitar
+  direto na `main`**. Ela só recebe código validado, via merge de
+  `develop` (ou de uma branch de feature já aprovada/testada).
+- **Toda modificação nova nasce fora da `main`**: em branch de feature
+  (`feat/<slug>`, `fix/<slug>` — vida curta, deletada após o merge) ou
+  diretamente na **`develop`** (branch de integração, onde o trabalho em
+  andamento pode ficar instável).
+- Fluxo padrão: `feat|fix/<slug>` → merge em `develop` → (validado)
+  merge em `main`. Tags de release (`vX.Y.Z`) sempre a partir da `main`.
+- Correção urgente não é exceção à regra: nasce em `fix/<slug>`, valida e
+  converte para `main` (e, se preciso, volta para a `develop`).
+- Branch antiga de longa duração (ex.: `rust-migration`) **não** é mais o
+  fluxo: foi promovida para a `main` por fast-forward em 2026-12-12 e
+  deletada. Este worktree (`C:\XeMonitor\XeMonitor`, único) é o checkout
+  padrão; trabalho novo sai dele em `develop`/feature.
+
 ## Convenções / avisos
 - **Não rodar o CLion elevado para testes de injeção**: processo admin não injeta teclas (UIPI) em janelas não-elevadas.
 - Bridge executa de `/usr/local/bin/xemonitor-bridge` (cópia feita pelo install script); ao recompilar, rodar install script com `--reinstall` ou re-rodar o install.
