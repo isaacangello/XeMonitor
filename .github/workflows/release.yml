@@ -23,11 +23,12 @@ jobs:
           rustup default stable
           rustc --version
 
-      - name: Install GUI dependency (GTK4 + dbus headers)
+      - name: Install GUI dependency (GTK4 + dbus headers + libudev)
         # GUI GTK4 (gtk4-rs): libgtk-4-dev + libdbus (bandeja SNI via ksni).
+        # libudev-dev necessário para libudev-sys (usado por ksni/serialport).
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libdbus-1-dev
+          sudo apt-get install -y libgtk-4-dev libdbus-1-dev libudev-dev
 
       - name: Build (release — cliente + bridge + GUI)
         run: cargo build --release
