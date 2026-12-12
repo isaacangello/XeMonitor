@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.8.22] - 2026-12-12
+
+Seletor de modo serial no instalador MSI (Single MSI com detecção
+automática): USB Serial (CH340/WSL) ↔ Serial Nativa (COM1..N).
+- Nova CA `DetectSerialHardware` enumera portas COM físicas (WMI/Registry)
+  e detecta CH340 (`1a86:7523` via usbipd/SetupAPI).
+- Dialog de escolha no instalador (instalação limpa); upgrade preserva
+  modo atual lendo `xemonitor-gui.conf`.
+- CAs condicionais: `ImportWSLDistro`, `AttachUsbNow`, `ScheduleUsbAttach`
+  só rodam no modo USB.
+- `WriteConf` grava `server_mode=wsl` + `port=auto` (USB) ou
+  `server_mode=direct` + `port=COMx` (nativo).
+- Cria `readers.conf` com 2 presets na primeira instalação:
+  `usb-ch340` (CH340/WSL) e `native-com1` (Serial Nativa).
+- Bridge versionado `0.8.22.047` (código inalterado desde 046).
+
 ## [0.8.21] - 2026-12-12
 
 Release estável do instalador Windows MSI (WiX v5) validada em ciclo

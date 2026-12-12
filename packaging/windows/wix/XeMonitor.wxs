@@ -13,6 +13,10 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <?define UpgradeCode = "{1E720E42-87FE-46A3-9A7D-BB53B86C4D13}" ?>
 
+  <!-- ==================== UI: usa WixUI_InstallDir padrao (sem dialog custom por enquanto) ==================== -->
+  <!-- O dialog de selecao de modo serial sera adicionado em uma iteracao futura.
+       A deteccao de hardware e logica condicional ja funcionam nos bastidores. -->
+
   <Package
       Name="XeMonitor $(var.Version)"
       Manufacturer="isaacangello"
@@ -20,6 +24,8 @@
       UpgradeCode="$(var.UpgradeCode)"
       Language="1033"
       InstallerVersion="500">
+
+    <UIRef Id="WixUI_ErrorProgressText" />
 
     <!--
       MajorUpgrade: mesma UpgradeCode → upgrade in-loco (remove a versão
@@ -43,6 +49,15 @@
     <!-- Fornecidos pelas custom actions (CustomActions.cs) no momento da instalação. -->
     <Property Id="APPLICATIONFOLDER" Secure="yes" />
     <Property Id="REMOVEWSLDATA" Value="0" />
+
+    <!-- Seletor de modo serial (USB/CH340 vs Nativa COM) -->
+    <Property Id="SERIAL_MODE" Value="usb" Secure="yes" />              <!-- usb | com_port -->
+    <Property Id="NATIVE_PORT" Value="COM1" Secure="yes" />             <!-- COM1, COM2, etc. -->
+    <Property Id="DETECTED_CH340" Value="0" Secure="yes" />             <!-- 1 = CH340 presente -->
+    <Property Id="DETECTED_CH340_STATUS" Value="Detectando..." Secure="yes" />  <!-- Texto para UI -->
+    <Property Id="DETECTED_COM_PORTS" Value=" " Secure="yes" />          <!-- COM1;COM2;... -->
+    <Property Id="DETECTED_COM_PORTS_TEXT" Value="Detectando..." Secure="yes" />  <!-- Texto para UI -->
+    <Property Id="UPGRADE_PRESERVE_MODE" Value="0" Secure="yes" />      <!-- 1 = upgrade preserva modo -->
 
     <!--
       Custom actions como EXE auxiliar .NET 4.8 (type-38), NAO DTF/SFXCA:
@@ -68,36 +83,49 @@
                   Execute="deferred"
                   Return="ignore" />
 
-    <!-- Deferred, system: importa miniroot no WSL -->
+    <!-- UPGRADE: le conf existente ANTES de detectar hardware (preserva modo) -->
+    <CustomAction Id="ReadExistingConf"
+                  BinaryRef="InstallActionsBinary"
+                  ExeCommand="ReadExistingConf &quot;[INSTALLFOLDER]xemonitor.exe&quot;"
+                  Execute="deferred"
+                  Return="check" />
+
+    <!-- Detecta hardware serial (CH340 + COM nativas) -->
+    <CustomAction Id="DetectSerialHardware"
+                  BinaryRef="InstallActionsBinary"
+                  ExeCommand="DetectSerialHardware &quot;[INSTALLFOLDER]xemonitor.exe&quot;"
+                  Execute="deferred"
+                  Return="check" />
+
+    <!-- Deferred, system: importa miniroot no WSL (so modo USB) -->
     <CustomAction Id="ImportWSLDistro"
                   BinaryRef="InstallActionsBinary"
                   ExeCommand="ImportWSLDistro &quot;[INSTALLFOLDER]xemonitor.exe&quot; 0 $(var.BridgeFullVersion)"
                   Execute="deferred"
                   Return="check" />
 
-    <!-- Attach imediato do CH340 apos o import (nao-bloqueante);
-         a tarefa de logon garante os proximos logins. -->
+    <!-- Attach imediato do CH340 apos o import (nao-bloqueante; so modo USB) -->
     <CustomAction Id="AttachUsbNow"
                   BinaryRef="InstallActionsBinary"
                   ExeCommand="AttachUsbNow &quot;[INSTALLFOLDER]xemonitor.exe&quot;"
                   Execute="deferred"
                   Return="ignore" />
 
-    <!-- Deferred: tarefa de logon USB attach -->
+    <!-- Deferred: tarefa de logon USB attach (so modo USB) -->
     <CustomAction Id="ScheduleUsbAttach"
                   BinaryRef="InstallActionsBinary"
                   ExeCommand="ScheduleUsbAttach &quot;[INSTALLFOLDER]xemonitor.exe&quot;"
                   Execute="deferred"
                   Return="check" />
 
-    <!-- Deferred: tarefa de logon GUI -->
+    <!-- Deferred: tarefa de logon GUI (sempre) -->
     <CustomAction Id="ScheduleApp"
                   BinaryRef="InstallActionsBinary"
                   ExeCommand="ScheduleApp &quot;[INSTALLFOLDER]xemonitor.exe&quot;"
                   Execute="deferred"
                   Return="check" />
 
-    <!-- Deferred: grava conf -->
+    <!-- Deferred: grava conf (branch por SERIAL_MODE + cria readers.conf) -->
     <CustomAction Id="WriteConf"
                   BinaryRef="InstallActionsBinary"
                   ExeCommand="WriteConf &quot;[INSTALLFOLDER]xemonitor.exe&quot;"
@@ -281,15 +309,25 @@
               Before="InstallFiles"
               Condition="NOT Installed" />
 
+      <!-- UPGRADE: le conf existente (preserva modo) -->
+      <Custom Action="ReadExistingConf"
+              After="InstallFiles"
+              Condition="Installed" />
+      <!-- Detecta hardware serial (CH340 + COM nativas) - roda em install e upgrade -->
+      <Custom Action="DetectSerialHardware"
+              After="ReadExistingConf"
+              Condition="NOT REMOVE" />
+
       <!-- Pós-instalação: configura WSL, attach, tarefas e conf.
            Import/attach/agendamento sao idempotentes e rodam tambem em
            repair/maintenance (NOT REMOVE), nao so no install limpo
            (NOT Installed): assim um reinstall sobre produto ja registrado
            recria tarefas removidas na limpeza manual. No uninstall
            (REMOVE=ALL) nenhuma roda. WriteConf fica NOT Installed para
-           nao sobrescrever um transport=tcp manual em repair. -->
+           nao sobrescrever um transport=tcp manual em repair.
+           CAs USB so executam se SERIAL_MODE="usb". -->
       <Custom Action="ImportWSLDistro"
-              After="InstallFiles"
+              After="DetectSerialHardware"
               Condition="NOT REMOVE" />
       <Custom Action="AttachUsbNow"
               After="ImportWSLDistro"

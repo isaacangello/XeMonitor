@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 
 /// <summary>
 /// Acoes do instalador MSI do XeMonitor como EXE console .NET Framework 4.8.
@@ -60,14 +62,16 @@ internal static class Program
 
             switch (action)
             {
-                case "PreflightChecks":     return Preflight() ? 0 : 1;
-                case "DetectAndRemoveInno": return DetectAndRemoveInno() ? 0 : 0;
-                case "ImportWSLDistro":     return ImportWSLDistro() ? 0 : 1;
-                case "AttachUsbNow":        return AttachUsbNow() ? 0 : 0;
-                case "ScheduleUsbAttach":   return ScheduleUsbAttach() ? 0 : 1;
-                case "ScheduleApp":         return ScheduleApp() ? 0 : 1;
-                case "WriteConf":           return WriteConf() ? 0 : 1;
-                case "RemoveAll":           return RemoveAll(removeWslData) ? 0 : 0;
+                case "PreflightChecks":        return Preflight() ? 0 : 1;
+                case "DetectAndRemoveInno":    return DetectAndRemoveInno() ? 0 : 0;
+                case "ReadExistingConf":       return ReadExistingConf() ? 0 : 1;
+                case "DetectSerialHardware":   return DetectSerialHardware() ? 0 : 1;
+                case "ImportWSLDistro":        return ImportWSLDistro() ? 0 : 1;
+                case "AttachUsbNow":           return AttachUsbNow() ? 0 : 0;
+                case "ScheduleUsbAttach":      return ScheduleUsbAttach() ? 0 : 1;
+                case "ScheduleApp":            return ScheduleApp() ? 0 : 1;
+                case "WriteConf":              return WriteConf() ? 0 : 1;
+                case "RemoveAll":              return RemoveAll(removeWslData) ? 0 : 0;
                 default:
                     Log("Acao desconhecida: " + action);
                     return 0;
@@ -161,6 +165,13 @@ internal static class Program
     {
         try
         {
+            // So executa se modo USB
+            if (GetDetectProp("SerialMode") != "usb")
+            {
+                Log("[AttachUsbNow] Modo nao e USB — pulando attach");
+                return true;
+            }
+
             string usbipd = FindUsbipd();
             if (usbipd == null)
             {
@@ -246,10 +257,340 @@ internal static class Program
         }
     }
 
+    // Le conf existente (upgrade) para preservar modo atual
+    private static bool ReadExistingConf()
+    {
+        try
+        {
+            string configDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "xemonitor");
+            string confPath = Path.Combine(configDir, "xemonitor-gui.conf");
+            if (!File.Exists(confPath))
+            {
+                Log("[ReadExistingConf] conf nao existe (install limpo)");
+                return true;
+            }
+
+            foreach (string line in File.ReadAllLines(confPath))
+            {
+                int eq = line.IndexOf('=');
+                if (eq > 0)
+                {
+                    string key = line.Substring(0, eq).Trim();
+                    string val = line.Substring(eq + 1).Trim();
+                    if (key == "server_mode")
+                    {
+                        if (val == "wsl")
+                        {
+                            Log("[ReadExistingConf] modo existente: usb (server_mode=wsl)");
+                            SetDetectProp("UpgradePreserveMode", "1");
+                            SetDetectProp("SerialMode", "usb");
+                        }
+                        else if (val == "direct")
+                        {
+                            Log("[ReadExistingConf] modo existente: native (server_mode=direct)");
+                            SetDetectProp("UpgradePreserveMode", "1");
+                            SetDetectProp("SerialMode", "com_port");
+                        }
+                    }
+                    else if (key == "port" && val.StartsWith("COM", StringComparison.OrdinalIgnoreCase))
+                    {
+                        SetDetectProp("NativePort", val.ToUpperInvariant());
+                        Log("[ReadExistingConf] porta nativa existente: " + val);
+                    }
+                }
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log("[ReadExistingConf] Erro (ignorado): " + ex.Message);
+            return true;
+        }
+    }
+
+    // Detecta hardware serial: CH340 (1a86:7523) + portas COM nativas
+    private static bool DetectSerialHardware()
+    {
+        try
+        {
+            // 1. Enumera portas COM nativas via WMI (Win32_SerialPort)
+            string comPorts = DetectComPorts();
+            if (!string.IsNullOrEmpty(comPorts))
+            {
+                SetDetectProp("DetectedComPorts", comPorts);
+                SetDetectProp("DetectedComPortsText", "Detectadas: " + comPorts.Replace(";", ", "));
+                Log("[DetectSerialHardware] COM detectadas: " + comPorts);
+            }
+            else
+            {
+                SetDetectProp("DetectedComPorts", "");
+                SetDetectProp("DetectedComPortsText", "Nenhuma porta COM nativa detectada");
+                Log("[DetectSerialHardware] nenhuma COM nativa detectada");
+            }
+
+            // 2. Verifica CH340 via usbipd (se instalado) ou SetupAPI
+            bool hasCh340 = DetectCh340();
+            SetDetectProp("DetectedCh340", hasCh340 ? "1" : "0");
+            SetDetectProp("DetectedCh340Status", hasCh340
+                ? "CH340 detectado: SIM (usbipd/SetupAPI)"
+                : "CH340 detectado: NAO");
+            Log("[DetectSerialHardware] CH340: " + (hasCh340 ? "SIM" : "NAO"));
+
+            // 3. Default inteligente (so se nao for upgrade preservando modo)
+            string preserve = GetDetectProp("UpgradePreserveMode");
+            if (preserve != "1")
+            {
+                if (hasCh340 && string.IsNullOrEmpty(comPorts))
+                {
+                    SetDetectProp("SerialMode", "usb");
+                    Log("[DetectSerialHardware] default -> usb (so CH340)");
+                }
+                else if (!hasCh340 && !string.IsNullOrEmpty(comPorts))
+                {
+                    SetDetectProp("SerialMode", "com_port");
+                    string firstCom = comPorts.Split(';')[0];
+                    SetDetectProp("NativePort", firstCom);
+                    Log("[DetectSerialHardware] default -> com_port (porta " + firstCom + ")");
+                }
+                else if (hasCh340 && !string.IsNullOrEmpty(comPorts))
+                {
+                    // Ambos: default usb (compat), mas dialog mostra os dois
+                    SetDetectProp("SerialMode", "usb");
+                    string firstCom = comPorts.Split(';')[0];
+                    SetDetectProp("NativePort", firstCom);
+                    Log("[DetectSerialHardware] default -> usb (ambos presentes)");
+                }
+                else
+                {
+                    // Nenhum: default usb (instala WSL/Alpine para caso futuro)
+                    SetDetectProp("SerialMode", "usb");
+                    Log("[DetectSerialHardware] default -> usb (nenhum detectado)");
+                }
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log("[DetectSerialHardware] Erro: " + ex.Message);
+            Log(ex.ToString());
+            return false;
+        }
+    }
+
+    // Helpers para detectar hardware
+    private static string DetectComPorts()
+    {
+        try
+        {
+            // Usa WMI Win32_SerialPort para enumerar portas seriais fisicas
+            // Filtra: Status OK, PNPDeviceID nao contem "VCP" / "USB" (heuristica)
+            using (var searcher = new System.Management.ManagementObjectSearcher(
+                "SELECT DeviceID, PNPDeviceID, Status FROM Win32_SerialPort WHERE Status='OK'"))
+            {
+                var ports = new System.Collections.Generic.List<string>();
+                foreach (System.Management.ManagementObject mo in searcher.Get())
+                {
+                    string deviceId = mo["DeviceID"]?.ToString() ?? "";
+                    string pnpId = mo["PNPDeviceID"]?.ToString() ?? "";
+                    if (deviceId.StartsWith("COM", StringComparison.OrdinalIgnoreCase))
+                    {
+                        bool isVirtual = pnpId.IndexOf("VCP", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                         pnpId.IndexOf("USB", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (!isVirtual)
+                        {
+                            ports.Add(deviceId.ToUpperInvariant());
+                        }
+                    }
+                }
+                ports.Sort((a, b) =>
+                {
+                    int na = int.TryParse(a.Substring(3), out na) ? na : 999;
+                    int nb = int.TryParse(b.Substring(3), out nb) ? nb : 999;
+                    return na.CompareTo(nb);
+                });
+                return string.Join(";", ports);
+            }
+        }
+        catch
+        {
+            // Fallback: tenta enumerar via Registry (HKEY_LOCAL_MACHINE\HARDWARE\DEVICEMAP\SERIALCOMM)
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"HARDWARE\DEVICEMAP\SERIALCOMM"))
+                {
+                    if (key != null)
+                    {
+                        var ports = new System.Collections.Generic.List<string>();
+                        foreach (string name in key.GetValueNames())
+                        {
+                            string val = key.GetValue(name)?.ToString() ?? "";
+                            if (val.StartsWith("COM", StringComparison.OrdinalIgnoreCase))
+                            {
+                                ports.Add(val.ToUpperInvariant());
+                            }
+                        }
+                        ports.Sort((a, b) =>
+                        {
+                            int na = int.TryParse(a.Substring(3), out na) ? na : 999;
+                            int nb = int.TryParse(b.Substring(3), out nb) ? nb : 999;
+                            return na.CompareTo(nb);
+                        });
+                        return string.Join(";", ports);
+                    }
+                }
+            }
+            catch { }
+        }
+        return "";
+    }
+
+    private static bool DetectCh340()
+    {
+        // 1. Tenta via usbipd (se instalado e servico rodando)
+        try
+        {
+            string usbipd = FindUsbipd();
+            if (usbipd != null)
+            {
+                string outp = RunProcess(usbipd, "list --format json", 10000, out int exit, out string err);
+                if (exit == 0 && !string.IsNullOrEmpty(outp))
+                {
+                    // Parse JSON simples: procura "1a86:7523" ou "VID_1A86&PID_7523"
+                    if (outp.IndexOf("1a86:7523", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        outp.IndexOf("VID_1A86&PID_7523", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        catch { }
+
+        // 2. Fallback: SetupAPI via WMI (Win32_PnPEntity) - procura USB\VID_1A86&PID_7523
+        try
+        {
+            using (var searcher = new System.Management.ManagementObjectSearcher(
+                "SELECT DeviceID FROM Win32_PnPEntity WHERE DeviceID LIKE '%VID_1A86&PID_7523%'"))
+            {
+                foreach (var mo in searcher.Get())
+                {
+                    if (mo["DeviceID"] != null) return true;
+                }
+            }
+        }
+        catch { }
+
+        // 3. Registry fallback
+        try
+        {
+            using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\USB"))
+            {
+                if (key != null)
+                {
+                    foreach (string subKeyName in key.GetSubKeyNames())
+                    {
+                        if (subKeyName.IndexOf("VID_1A86", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                            subKeyName.IndexOf("PID_7523", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        return false;
+    }
+
+    // Arquivo de estado de deteccao (formato simples key=value, uma por linha)
+    private static string DetectionStateFile => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "XeMonitor", "detect-state.txt");
+
+    private static void SaveDetectionState(Dictionary<string, string> state)
+    {
+        try
+        {
+            string dir = Path.GetDirectoryName(DetectionStateFile);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var lines = new List<string>();
+            foreach (var kv in state)
+            {
+                lines.Add(kv.Key + "=" + kv.Value);
+            }
+            File.WriteAllLines(DetectionStateFile, lines);
+            Log("[DetectState] Salvo: " + string.Join(", ", lines));
+        }
+        catch (Exception ex)
+        {
+            Log("[DetectState] Erro ao salvar: " + ex.Message);
+        }
+    }
+
+    private static Dictionary<string, string> LoadDetectionState()
+    {
+        var state = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["SerialMode"] = "usb",
+            ["NativePort"] = "COM1",
+            ["DetectedComPorts"] = "",
+            ["DetectedComPortsText"] = "",
+            ["DetectedCh340"] = "0",
+            ["DetectedCh340Status"] = "",
+            ["UpgradePreserveMode"] = "0"
+        };
+        try
+        {
+            if (File.Exists(DetectionStateFile))
+            {
+                foreach (string line in File.ReadAllLines(DetectionStateFile))
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq > 0)
+                    {
+                        string key = line.Substring(0, eq).Trim();
+                        string val = line.Substring(eq + 1).Trim();
+                        state[key] = val;
+                    }
+                }
+                Log("[DetectState] Carregado: " + string.Join(", ", state.Select(kv => kv.Key + "=" + kv.Value)));
+            }
+        }
+        catch (Exception ex)
+        {
+            Log("[DetectState] Erro ao carregar: " + ex.Message);
+        }
+        return state;
+    }
+
+    // Helpers para ler/escrever propriedades via arquivo de estado
+    private static void SetDetectProp(string name, string value)
+    {
+        var state = LoadDetectionState();
+        state[name] = value;
+        SaveDetectionState(state);
+        Log("[DetectProp] " + name + "=" + value);
+    }
+
+    private static string GetDetectProp(string name)
+    {
+        var state = LoadDetectionState();
+        return state.TryGetValue(name, out string val) ? val : "";
+    }
+
     private static bool ImportWSLDistro()
     {
         try
         {
+            // So executa se modo USB
+            if (GetDetectProp("SerialMode") != "usb")
+            {
+                Log("[ImportWSLDistro] Modo nao e USB (SerialMode=" + GetDetectProp("SerialMode") + ") — pulando import WSL");
+                return true;
+            }
+
             string minirootPath = Path.Combine(_installFolder, "miniroots", "alpine-bridge-current.tar.gz");
             if (!File.Exists(minirootPath))
             {
@@ -371,6 +712,13 @@ internal static class Program
     {
         try
         {
+            // So executa se modo USB
+            if (GetDetectProp("SerialMode") != "usb")
+            {
+                Log("[ScheduleUsbAttach] Modo nao e USB — pulando agendamento de attach USB");
+                return true;
+            }
+
             string usbipd = FindUsbipd();
             if (usbipd == null)
             {
@@ -447,7 +795,8 @@ internal static class Program
             string confPath = Path.Combine(configDir, "xemonitor-gui.conf");
 
             var settings = new System.Collections.Generic.Dictionary<string, string>();
-            if (File.Exists(confPath))
+            bool confExisted = File.Exists(confPath);
+            if (confExisted)
             {
                 foreach (string line in File.ReadAllLines(confPath))
                 {
@@ -465,21 +814,35 @@ internal static class Program
                     .StartsWith("pt", StringComparison.OrdinalIgnoreCase) ? "pt_br" : "us";
             }
 
+            // Le properties do arquivo de estado de deteccao
+            string serialMode = GetDetectProp("SerialMode") ?? "usb";
+            string nativePort = GetDetectProp("NativePort") ?? "COM1";
+
             settings["tcp_host"] = "127.0.0.1";
             settings["tcp_port"] = "9000";
             settings["http_port"] = "9001";
             settings["client_path"] = Path.Combine(_installFolder, "xemonitor.exe");
             settings["auto_start"] = "true";
-            // Transporte direto (padrao do deploy Windows/WSL): a GUI lanca
-            // `wsl.exe -d Alpine -- bridge --stdio --http` e o cliente
-            // `--stdin`; o pipe ancora a VM (KNOWN_ISSUES #42). TCP segue
-            // disponivel trocando para transport=tcp (exige o bridge daemon
-            // na distro — ver xemonitor-bridge-autostart.sh).
-            settings["server_mode"] = "wsl";
             settings["transport"] = "direct";
             settings["wsl_distro"] = "Alpine";
             settings["bridge_path"] = "/usr/local/bin/xemonitor-bridge";
             settings["wsl_user"] = "root";
+
+            if (serialMode == "com_port")
+            {
+                settings["server_mode"] = "direct";
+                settings["port"] = nativePort;          // ex: COM1
+                settings["serial_device"] = nativePort; // cliente direto abre esta porta
+                Log("[WriteConf] modo COM_PORT: port=" + nativePort);
+            }
+            else
+            {
+                // usb (padrao) ou qualquer outro valor -> modo WSL/bridge
+                settings["server_mode"] = "wsl";
+                settings["port"] = "auto";
+                settings["serial_device"] = "/dev/ttyUSB0";
+                Log("[WriteConf] modo USB/WSL: server_mode=wsl, port=auto");
+            }
 
             var lines = new System.Collections.Generic.List<string>();
             foreach (var kv in settings) lines.Add(kv.Key + "=" + kv.Value);
@@ -487,13 +850,59 @@ internal static class Program
 
             File.WriteAllLines(confPath, lines);
             Log("[WriteConf] " + confPath + ": " + string.Join(", ", lines));
+
+            // Cria readers.conf com 2 presets na PRIMEIRA instalacao (nao em upgrade)
+            string readersConfPath = Path.Combine(configDir, "readers.conf");
+            if (!confExisted && !File.Exists(readersConfPath))
+            {
+                CreateReadersConf(readersConfPath, nativePort);
+                Log("[WriteConf] readers.conf criado com presets usb-ch340 e native-com1");
+            }
+            else if (confExisted)
+            {
+                Log("[WriteConf] upgrade detectado — readers.conf preservado");
+            }
+
             return true;
         }
         catch (Exception ex)
         {
             Log("[WriteConf] Erro: " + ex.Message);
+            Log(ex.ToString());
             return false;
         }
+    }
+
+    private static void CreateReadersConf(string path, string nativePort)
+    {
+        // nativePort vem do MSI (ex: COM1, COM2); se vier COM1 default, usa como esta
+        string presetUsb = "[preset]\n" +
+            "id=usb-ch340\n" +
+            "label=Honeywell 1900 (CH340/WSL)\n" +
+            "device=/dev/ttyUSB0\n" +
+            "baud=115200\n" +
+            "dtr_rts=true\n" +
+            "enter=true\n";
+
+        string presetNative = "[preset]\n" +
+            "id=native-com1\n" +
+            "label=Serial Nativa (" + nativePort + ")\n" +
+            "device=" + nativePort + "\n" +
+            "baud=115200\n" +
+            "dtr_rts=false\n" +
+            "enter=true\n";
+
+        string content = presetUsb + "\n" + presetNative + "\n" +
+            "active=usb-ch340\n"; // default ativo; sera sobrescrito pelo modo escolhido se native
+
+        // Se modo com_port, marca o preset nativo como ativo
+        string serialMode = GetDetectProp("SerialMode") ?? "usb";
+        if (serialMode == "com_port")
+        {
+            content = content.Replace("active=usb-ch340", "active=native-com1");
+        }
+
+        File.WriteAllText(path, content);
     }
 
     private static bool RemoveAll(string removeWslData)

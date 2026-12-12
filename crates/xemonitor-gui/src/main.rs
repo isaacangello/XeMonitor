@@ -371,8 +371,15 @@ const PT_BR: Table = &[
     ("repair_fail", "[ERRO] Reparo falhou (ver console.log)"),
     ("apply_ok", "[OK] Configuração aplicada e validada"),
     ("apply_fail", "[ERRO] Falha ao aplicar (conf mantida; ver console.log)"),
+    ("restarting_client", "Reiniciando cliente com nova config..."),
+    ("client_restarted", "[OK] Cliente reiniciado"),
     ("sse_reconnecting", "SSE: reconectando em 2s..."),
     ("readers_title", "XeMonitor — Leitores e Conexão"),
+    ("readers_conn_mode", "Modo de conexão:"),
+    ("readers_mode_usb", "USB Serial (CH340 / WSL)"),
+    ("readers_mode_native", "Serial Nativa (porta COM)"),
+    ("readers_mode_usb_desc", "Requer WSL2 + usbipd-win (instalados automaticamente pelo MSI)"),
+    ("readers_mode_native_desc", "Porta COM física no computador (sem WSL)"),
     ("readers_preset", "Preset:"),
     ("readers_name", "Nome:"),
     ("readers_device", "Device:"),
@@ -384,6 +391,7 @@ const PT_BR: Table = &[
     ("readers_insert", "Inserir preset"),
     ("readers_save", "Salvar"),
     ("readers_apply", "Aplicar nova configuração"),
+    ("readers_apply_conn", "Aplicar conexão"),
     ("readers_ports", "Aplicar portas"),
     ("readers_restore", "Restaurar padrões"),
     ("readers_file", "Arquivo: {p} (editável direto; dono: GUI)"),
@@ -439,8 +447,15 @@ const US: Table = &[
     ("repair_fail", "[ERROR] Repair failed (see console.log)"),
     ("apply_ok", "[OK] Configuration applied and validated"),
     ("apply_fail", "[ERROR] Apply failed (config kept; see console.log)"),
+    ("restarting_client", "Restarting client with new config..."),
+    ("client_restarted", "[OK] Client restarted"),
     ("sse_reconnecting", "SSE: reconnecting in 2s..."),
     ("readers_title", "XeMonitor — Readers & Connection"),
+    ("readers_conn_mode", "Connection Mode:"),
+    ("readers_mode_usb", "USB Serial (CH340 / WSL)"),
+    ("readers_mode_native", "Native Serial (COM Port)"),
+    ("readers_mode_usb_desc", "Requires WSL2 + usbipd-win (installed automatically by MSI)"),
+    ("readers_mode_native_desc", "Physical COM port on computer (no WSL)"),
     ("readers_preset", "Preset:"),
     ("readers_name", "Name:"),
     ("readers_device", "Device:"),
@@ -452,6 +467,7 @@ const US: Table = &[
     ("readers_insert", "Insert preset"),
     ("readers_save", "Save"),
     ("readers_apply", "Apply new configuration"),
+    ("readers_apply_conn", "Apply connection"),
     ("readers_ports", "Apply ports"),
     ("readers_restore", "Restore defaults"),
     ("readers_file", "File: {p} (direct-editable; owned by the GUI)"),
@@ -572,6 +588,10 @@ struct Conf {
     wsl_distro: String,
     bridge_path: String,
     wsl_user: String,
+    // Modo do servidor/bridge: "wsl" (bridge via pipe WSL) ou "direct" (cliente direto na serial nativa COMx)
+    server_mode: String,
+    // Porta: "auto" (modo wsl) ou "COM1", "COM2", etc. (modo direct)
+    port: String,
 }
 
 /// client_path padrão quando a conf não define: no Windows, o
@@ -606,6 +626,8 @@ fn read_conf() -> Conf {
         wsl_distro: "Alpine".into(),
         bridge_path: "/usr/local/bin/xemonitor-bridge".into(),
         wsl_user: "root".into(),
+        server_mode: if cfg!(windows) { "wsl".into() } else { "tcp".into() },
+        port: if cfg!(windows) { "auto".into() } else { "9000".into() },
     };
     for line in raw.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
@@ -624,6 +646,8 @@ fn read_conf() -> Conf {
             "wsl_distro" => c.wsl_distro = v,
             "bridge_path" => c.bridge_path = v,
             "wsl_user" => c.wsl_user = v,
+            "server_mode" => c.server_mode = v,
+            "port" => c.port = v,
             _ => {} // chaves desconhecidas são ignoradas (nunca descartadas: GUI não reescreve)
         }
     }
@@ -1422,15 +1446,42 @@ fn spawn_direct_client(conf: &Conf) -> Option<ClientSession> {
 
 fn spawn_client_session(conf: &Conf) -> Option<ClientSession> {
     kill_stale_client();
-    // Direto só existe no Windows (wsl.exe); no Linux este bloco nem
-    // compila e o caminho TCP abaixo segue byte-a-byte o anterior.
+    // Windows: três modos possíveis
     #[cfg(windows)]
-    if conf.transport == "direct" {
-        return spawn_direct_client(conf);
+    {
+        // 1. Modo direct via WSL pipe (bridge --stdio --http)
+        if conf.server_mode == "wsl" && conf.transport == "direct" {
+            return spawn_direct_client(conf);
+        }
+        // 2. Modo nativo: cliente direto na serial COMx
+        if conf.server_mode == "direct" && conf.port.starts_with("COM") {
+            return spawn_native_serial_client(conf);
+        }
     }
+    // 3. Fallback TCP (legacy, Linux ou Windows com transport=tcp)
     let child = hidden_command(&conf.client_path)
         .arg("--tcp")
         .arg(format!("{}:{}", conf.tcp_host, conf.tcp_port))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let pids = vec![child.id()];
+    track_pids(&pids);
+    Some(ClientSession {
+        client: child,
+        bridge: None,
+        pids,
+    })
+}
+
+/// Spawna cliente direto na serial nativa (Windows: --port COMx --winapi)
+#[cfg(windows)]
+fn spawn_native_serial_client(conf: &Conf) -> Option<ClientSession> {
+    let child = hidden_command(&conf.client_path)
+        .arg("--port")
+        .arg(&conf.port)
+        .arg("--winapi")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -1460,6 +1511,8 @@ enum Msg {
     ClearRequested,
     /// Confirmação aceita — executa o arquivamento + zeramento.
     ClearNow,
+    /// Reinicia o cliente (após mudança de modo de conexão/porta).
+    RestartClient,
 }
 
 // ---- bandeja (SNI via ksni; ícone = hicolor/xemonitor instalado no start)
@@ -1933,6 +1986,15 @@ fn build_ui(app: &Application) {
                 Ok(Msg::ShowWindow) => {
                     win_c.present();
                 }
+                Ok(Msg::RestartClient) => {
+                    // Mata cliente atual e respawn com nova config (já gravada no conf)
+                    let _ = tx_c.send(Msg::Status(t_c.get("restarting_client").into(), false));
+                    kill_stale_client();
+                    // Recarrega conf para pegar server_mode/port atualizados
+                    let new_conf = read_conf();
+                    spawn_client_session(&new_conf);
+                    let _ = tx_c.send(Msg::Status(t_c.get("client_restarted").into(), true));
+                }
                 Ok(Msg::Quit) => {
                     // Bandeja do Windows: remove o ícone antes de morrer
                     // (senão ele fica fantasma na bandeja até o próximo hover).
@@ -2140,7 +2202,7 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
         .application(app)
         .title(&t.get("readers_title"))
         .default_width(560)
-        .default_height(480)
+        .default_height(560)
         .css_classes(["root"])
         .build();
     win.set_icon_name(Some("xemonitor"));
@@ -2164,6 +2226,123 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     let ent = CheckButton::with_label(&t.get("readers_enter"));
     let tcp = Entry::new();
     let http = Entry::new();
+
+    // ---- Card: Modo de Conexão (novo) ----
+    let card_conn_mode = Box::new(Orientation::Vertical, 8);
+    card_conn_mode.add_css_class("panel");
+    let cmt = Label::new(Some(&t.get("readers_conn_mode")));
+    cmt.add_css_class("panel-title");
+    card_conn_mode.append(&cmt);
+
+    // Radio buttons via ComboBox (mais simples no GTK4)
+    let mode_combo = ComboBoxText::new();
+    mode_combo.append(Some("usb"), &t.get("readers_mode_usb"));
+    mode_combo.append(Some("com_port"), &t.get("readers_mode_native"));
+    let current_mode = if conf.server_mode == "direct" && conf.port.starts_with("COM") {
+        "com_port"
+    } else {
+        "usb"
+    };
+    mode_combo.set_active_id(Some(current_mode));
+
+    // Armazena strings para evitar temporary value dropped
+    let mode_usb_desc = t.get("readers_mode_usb_desc").to_string();
+    let mode_native_desc = t.get("readers_mode_native_desc").to_string();
+    let initial_desc = if current_mode == "com_port" { mode_native_desc.clone() } else { mode_usb_desc.clone() };
+    let mode_desc = Label::new(Some(&initial_desc));
+    mode_desc.add_css_class("panel-hint");
+    mode_desc.set_wrap(true);
+    mode_desc.set_max_width_chars(60);
+
+    let mode_grid = gtk4::Grid::new();
+    mode_grid.set_row_spacing(6);
+    mode_grid.set_column_spacing(10);
+    mode_grid.attach(&Label::new(Some(&t.get("readers_conn_mode"))), 0, 0, 1, 1);
+    mode_grid.attach(&mode_combo, 1, 0, 1, 1);
+    mode_grid.attach(&mode_desc, 0, 1, 2, 1);
+    card_conn_mode.append(&mode_grid);
+
+    // Porta COM (condicional)
+    let com_port_label = Label::new(Some("Porta COM:"));
+    let com_port_combo = ComboBoxText::new();
+    // Enumera portas COM disponíveis no Windows
+    #[cfg(windows)]
+    {
+        if let Ok(ports) = serialport::available_ports() {
+            for p in ports {
+                // serialport 4.x: filtra por nome da porta começando com COM
+                // (evita depender da variante exata do enum SerialPortType)
+                if p.port_name.starts_with("COM") {
+                    com_port_combo.append(Some(&p.port_name), &p.port_name);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        // No Linux, adiciona algumas opções comuns para teste
+        com_port_combo.append(Some("COM1"), "COM1");
+        com_port_combo.append(Some("COM2"), "COM2");
+    }
+    com_port_combo.set_active_id(Some(&conf.port));
+    com_port_combo.set_sensitive(current_mode == "com_port");
+
+    let com_port_desc = Label::new(Some(""));
+    com_port_desc.add_css_class("panel-hint");
+
+    let com_grid = gtk4::Grid::new();
+    com_grid.set_row_spacing(6);
+    com_grid.set_column_spacing(10);
+    com_grid.attach(&com_port_label, 0, 0, 1, 1);
+    com_grid.attach(&com_port_combo, 1, 0, 1, 1);
+    com_grid.attach(&com_port_desc, 0, 1, 2, 1);
+    card_conn_mode.append(&com_grid);
+
+    // Atualiza visibilidade e descrição ao mudar modo
+    let mode_desc_c = mode_desc.clone();
+    let com_port_label_c = com_port_label.clone();
+    let com_port_combo_c = com_port_combo.clone();
+    let com_port_desc_c = com_port_desc.clone();
+    let mode_usb_desc_c = mode_usb_desc.clone();
+    let mode_native_desc_c = mode_native_desc.clone();
+    let t_c = Arc::clone(&t);
+    mode_combo.connect_changed(move |c| {
+        if let Some(active) = c.active_id() {
+            let is_native = active == "com_port";
+            mode_desc_c.set_text(if is_native {
+                &mode_native_desc_c
+            } else {
+                &mode_usb_desc_c
+            });
+            com_port_label_c.set_sensitive(is_native);
+            com_port_combo_c.set_sensitive(is_native);
+            com_port_desc_c.set_text(if is_native {
+                "Selecione a porta COM física do seu dispositivo"
+            } else {
+                ""
+            });
+        }
+    });
+
+    let presets = Arc::new(load_presets(conf));
+
+    let combo = ComboBoxText::new();
+    for p in presets.iter() {
+        combo.append(Some(&p.id), &format!("{} ({})", p.label, p.id));
+    }
+    let active_idx = presets
+        .iter()
+        .position(|p| p.id == conf.reader)
+        .unwrap_or(0);
+    combo.set_active(Some(active_idx as u32));
+
+    let _lbl = Entry::new();
+    let _dev = Entry::new();
+    let _baud = Entry::new();
+    let _dtr = CheckButton::with_label(&t.get("readers_dtr"));
+    let _ent = CheckButton::with_label(&t.get("readers_enter"));
+    let _tcp = Entry::new();
+    let _http = Entry::new();
 
     let card_preset = Box::new(Orientation::Vertical, 6);
     card_preset.add_css_class("panel");
@@ -2249,6 +2428,7 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     vbox.set_margin_bottom(16);
     vbox.set_margin_start(16);
     vbox.set_margin_end(16);
+    vbox.append(&card_conn_mode);
     vbox.append(&card_preset);
     vbox.append(&card_conn);
     vbox.append(&card_lang);
@@ -2351,6 +2531,70 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
             &t,
         );
     });
+
+    // Aplicar modo de conexão (Windows: escreve conf direto + reinicia cliente)
+    #[cfg(windows)]
+    {
+        let tx_c = tx.clone();
+        let mode_combo_c = mode_combo.clone();
+        let com_port_combo_c = com_port_combo.clone();
+        let b_apply_conn = Button::with_label(&t.get("readers_apply_conn"));
+        b_apply_conn.add_css_class("primary");
+        row.append(&b_apply_conn);
+
+        b_apply_conn.connect_clicked(move |_| {
+            let mode = mode_combo_c.active_id().unwrap_or("usb".into()).to_string();
+            let port = if mode == "com_port" {
+                com_port_combo_c.active_id().unwrap_or("COM1".into()).to_string()
+            } else {
+                "auto".into()
+            };
+            let server_mode = if mode == "com_port" { "direct" } else { "wsl" };
+            let serial_device = if mode == "com_port" { port.clone() } else { "/dev/ttyUSB0".into() };
+
+            let t = build_i18n(&read_conf().lang);
+            let _ = tx_c.send(Msg::Status(
+                format!("Aplicando modo {} (port={})...", mode, port),
+                false,
+            ));
+
+            // Escreve direto no xemonitor-gui.conf
+            let dir = xemonitor_core::paths::config_dir();
+            let conf_path = dir.join("xemonitor-gui.conf");
+            let mut lines: Vec<String> = if conf_path.exists() {
+                std::fs::read_to_string(&conf_path).unwrap_or_default()
+                    .lines().map(|s| s.to_string()).collect()
+            } else {
+                Vec::new()
+            };
+            // Remove chaves antigas
+            lines.retain(|l| !l.starts_with("server_mode=") && !l.starts_with("port=") && !l.starts_with("serial_device="));
+            // Adiciona novas
+            lines.push(format!("server_mode={}", server_mode));
+            lines.push(format!("port={}", port));
+            lines.push(format!("serial_device={}", serial_device));
+            let _ = std::fs::write(&conf_path, lines.join("\n") + "\n");
+
+            // Atualiza readers.conf active preset
+            let readers_path = readers_conf_path();
+            if readers_path.exists() {
+                let mut rlines: Vec<String> = std::fs::read_to_string(&readers_path).unwrap_or_default()
+                    .lines().map(|s| s.to_string()).collect();
+                rlines.retain(|l| !l.starts_with("active="));
+                let active_id = if mode == "com_port" { "native-com1" } else { "usb-ch340" };
+                rlines.push(format!("active={}", active_id));
+                let _ = std::fs::write(&readers_path, rlines.join("\n") + "\n");
+            }
+
+            let _ = tx_c.send(Msg::Status(
+                format!("Modo {} aplicado; reiniciando cliente...", mode),
+                true,
+            ));
+
+            // Reinicia cliente via Msg para o main loop
+            let _ = tx_c.send(Msg::RestartClient);
+        });
+    }
 
     // Restaurar padrões (fábrica)
     let tx_g = tx.clone();

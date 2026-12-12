@@ -54,7 +54,10 @@ Paridade com o antigo `build.zig` (`zig-out/.bridge_build`).
 > watchdog de stdout do modo stdio (miniroot atual, validado 2026-12-11);
 > **046** identidade `0.8.21.046` para o release estável 0.8.21 (código do
 > bridge inalterado desde a 045 — a mudança funcional da release é no
-> instalador Windows: tarefa USB `Limited`, ver KNOWN_ISSUES #43).
+> instalador Windows: tarefa USB `Limited`, ver KNOWN_ISSUES #43);
+> **047** identidade `0.8.22.047` para o release 0.8.22 (seletor de modo
+> serial USB/Nativo no instalador + presets pré-criados + GUI com troca
+> de modo em runtime).
 
 A identidade completa do bridge é `<VERSION>.<BRIDGE_BUILD>` — é ela
 que nomeia o miniroot e que o instalador confere dentro da distro

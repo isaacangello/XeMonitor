@@ -12,6 +12,8 @@ path = "src/main.rs"
 xemonitor-core = { path = "../xemonitor-core" }
 gtk4 = "0.9"
 libc = "0.2"
+#[cfg(windows)]
+serialport = "4.10"
 # bandeja SNI via D-Bus: só existe no Linux. No Windows a bandeja é a nativa
 # Win32 (src/tray_win.rs) via windows-sys — ver docs/windows-installer-wix-plan.md.
 [target.'cfg(unix)'.dependencies]
