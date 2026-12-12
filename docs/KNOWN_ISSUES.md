@@ -755,7 +755,11 @@ necessária. Se um sintoma reaparecer, consulte primeiro esta lista.
   LogonTrigger e as 2 ações na ordem certa; disparo manual das tarefas:
   USB result `0` com CH340 `Attached` + `/dev/ttyUSB0` na Alpine (runtime
   Limited provado), App sobe GUI+cliente, health 200, bridge único,
-  `-Phase Pre` 9/9 PASS. Resta só o scan físico do usuário.
+  `-Phase Pre` 9/9 PASS. Scan físico confirmado pelo usuário no editor
+  não elevado (log: `[scan] '7898405966679'` → `injected` → `enter
+  sent`, sem `[error]`). Pendente apenas a prova de reboot/logon real
+  desta build (as tarefas foram disparadas manualmente; a cadeia de
+  boot inteira com tarefas Limited ainda não foi exercitada num logon).
 
   **Lição**: testar o caminho interativo de verdade (duplo clique); todo
   teste anterior mascarava o bug lançando o MSI elevado. CA impersonada
