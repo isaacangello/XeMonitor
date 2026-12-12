@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.21] - 2026-12-12
+
+Release estável do instalador Windows MSI (WiX v5) validada em ciclo
+completo: instalação interativa do zero (import da distro Alpine no
+WSL, tarefas de logon, attach USB), `-Phase Pre` 9/9, reboot com
+`-Phase Post` 10/10 e scan físico injetando. Inclui o fix da tarefa USB
+`Limited` (a instalação interativa falhava com `E_ACCESSDENIED` —
+KNOWN_ISSUES #43) e o padrão de branches `main` estável / `develop`
+(AGENTS.md). Artefatos: MSI Windows, zip do cliente Windows e tarball
+Linux (CI).
+
 ## [Unreleased]
 
 ### Added

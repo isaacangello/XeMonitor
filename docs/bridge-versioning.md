@@ -51,7 +51,10 @@ Paridade com o antigo `build.zig` (`zig-out/.bridge_build`).
 > Gerações seguintes (nunca reutilizar número já usado): **043**
 > consumida numa tentativa de build no host (sem miniroot); **044**
 > bridge `--stdio --http` (validado no E2E do instalador); **045**
-> watchdog de stdout do modo stdio (miniroot atual, validado 2026-12-11).
+> watchdog de stdout do modo stdio (miniroot atual, validado 2026-12-11);
+> **046** identidade `0.8.21.046` para o release estável 0.8.21 (código do
+> bridge inalterado desde a 045 — a mudança funcional da release é no
+> instalador Windows: tarefa USB `Limited`, ver KNOWN_ISSUES #43).
 
 A identidade completa do bridge é `<VERSION>.<BRIDGE_BUILD>` — é ela
 que nomeia o miniroot e que o instalador confere dentro da distro
