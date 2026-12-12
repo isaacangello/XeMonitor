@@ -386,9 +386,19 @@ internal static class Program
             // Acao 1 aquece a Alpine (sobe a VM explicitamente na distro do
             // bridge); acao 2 anexa o CH340. Sequenciais na mesma tarefa:
             // sem depender da ordem entre tarefas nem da distro padrao.
+            // RunLevel 0 (Limited), NAO 1 (Highest): as CAs deferred sao
+            // impersonadas e herdam o token de quem lancou o MSI — numa
+            // instalacao interativa (duplo clique) esse token NAO esta
+            // elevado, e registrar tarefa Highest falha com E_ACCESSDENIED
+            // (0x80070005), abortando o install (bug visto em 2026-12-12
+            // apos o reboot do clean-room; so aparecia no caminho
+            // interativo porque os testes anteriores lancavam elevado).
+            // Limited basta: o AttachUsbNow, no mesmo token impersonado,
+            // anexa o CH340 com exit 0 (o servico usbipd faz a parte
+            // privilegiada); a acao de aquecimento e um wsl.exe comum.
             CreateLogonTask("XeMonitor-USB-Attach",
                 "XeMonitor - Attach CH340 USB ao WSL (Alpine)",
-                usbipd, "attach --wsl --hardware-id 1a86:7523", null, 1,
+                usbipd, "attach --wsl --hardware-id 1a86:7523", null, 0,
                 wslExe, "-d Alpine -u root -- true");
             Log("[ScheduleUsbAttach] Tarefa criada");
             return true;
@@ -396,6 +406,7 @@ internal static class Program
         catch (Exception ex)
         {
             Log("[ScheduleUsbAttach] FALHA: " + ex.Message + " (instalacao abortada)");
+            Log(ex.ToString());
             return false;
         }
     }
@@ -421,6 +432,7 @@ internal static class Program
         catch (Exception ex)
         {
             Log("[ScheduleApp] FALHA: " + ex.Message + " (instalacao abortada)");
+            Log(ex.ToString());
             return false;
         }
     }

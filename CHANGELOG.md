@@ -56,6 +56,13 @@
   `verify_after_reboot.ps1` checa o tty (Pre/Post); `ARPPRODUCTICON` para
   o ícone no ARP. Provado: `-Phase Post` PASS 10/10 em boot a frio (USB
   Result=0, tty ok, bridge único) + scan físico pós-boot injetado.
+- **Instalação interativa falhava com `E_ACCESSDENIED`** (KNOWN_ISSUES
+  #43, addendum 2026-12-12) — a tarefa USB era registrada com
+  `RunLevel=Highest` por CA impersonada; no duplo clique o token não
+  está elevado e o registro falhava (`0x80070005`), abortando o install.
+  Os testes anteriores mascaravam o bug lançando o MSI elevado. Tarefa
+  USB agora `Limited` (o attach funciona não elevado) e exceção completa
+  nos catches de agendamento.
 
 ### Added
 

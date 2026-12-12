@@ -173,6 +173,14 @@ MSI se a versão do tarball ≠ `VERSION`.
 - Agendamento **falha alto**: `Return="check"` + `Main` retorna 1 +
   assert pós-registro (`GetTask`). Engolir erro de tarefa = install "OK"
   sem scanner após o reboot.
+- Tarefa criada por CA **impersonada** nunca com `RunLevel=Highest`:
+  o token impersonado herda o lançamento do MSI — elevado só quando
+  quem instala lança elevado; no duplo clique interativo vem **não
+  elevado** e o `RegisterTaskDefinition` HIGHEST falha com
+  `E_ACCESSDENIED` (2026-12-12). Ambas as tarefas são `Limited`
+  (o `usbipd attach` funciona não elevado — serviço faz a parte
+  privilegiada). **Testar sempre o caminho interativo**, não só o
+  `msiexec` elevado dos scripts.
 - Tarefa USB com **duas ações sequenciais**: (1) `wsl -d Alpine -- true`
   aquece a VM; (2) `usbipd attach --wsl --hardware-id 1a86:7523`. Sem
   warm-up, o attach no logon falhava (`Result=1`, CH340 `Shared`) com a

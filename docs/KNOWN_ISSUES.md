@@ -737,3 +737,20 @@ necessária. Se um sintoma reaparecer, consulte primeiro esta lista.
   reboot real com `-Phase Post` **PASS 10/10** (USB Result=0, tty ok,
   bridge único), scan físico pós-boot injetado e ícone visível no
   `appwiz.cpl`. MSI final sha256 `0AC277E0…` (bridge 0.8.20.045).
+- **Addendum instalação interativa (2026-12-12)**: no reboot seguinte ao
+  clean-room, a instalação manual **interativa** (duplo clique no MSI)
+  falhou em `ScheduleUsbAttach`: `E_ACCESSDENIED (0x80070005)` no
+  `RegisterTaskDefinition`, abortando o install (erro 1722, rollback).
+  Causa: a tarefa USB era criada com `RunLevel=1` (Highest) por CA
+  **impersonada** — o token impersonado herda o lançamento: elevado nos
+  testes automatizados (`RunAs`, onde HIGHEST passava) e **não elevado**
+  na instalação interativa. Reproduzido via COM: Highest+token Médio →
+  ACCESS_DENIED; Limited → OK. O `AttachUsbNow`, no mesmo token não
+  elevado, anexou o CH340 com exit 0 (quem faz a parte privilegiada é o
+  serviço usbipd). **Correção**: tarefa USB com `RunLevel=0` (Limited,
+  igual à da GUI); catches de Schedule agora logam a exceção completa.
+  MSI corrigido sha256 `A7DC281F…` — **pendente** a prova de reinstalação.
+
+  **Lição**: testar o caminho interativo de verdade (duplo clique); todo
+  teste anterior mascarava o bug lançando o MSI elevado. CA impersonada
+  não pode assumir token elevado.
