@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.8.23] - 2026-12-12
+
+Presets completos com server_mode/port embutidos, CRUD de presets na GUI.
+- `Preset` struct ganha `server_mode` (`wsl`|`direct`) + `port` (`auto`|`COMx`)
+  + `serial_device` — cada preset carrega TODA a config do leitor.
+- GUI: remove radio "Modo de conexão" separado; preset decide tudo.
+  Combo de presets popula server_mode/port/device/baud/DTR/RTS/Enter.
+  Botão "Aplicar" aplica preset completo + RestartClient.
+  CRUD: Inserir/Salvar/Aplicar/Restaurar funcionam com campos completos.
+- MSI `WriteConf`: cria 2 presets completos na 1ª instalação:
+  `usb-ch340` (wsl/auto/ttyUSB0/DTR=true) + `native-com1` (direct/COM1/COM1/DTR=false).
+  Upgrade preserva `readers.conf` (não sobrescreve presets do usuário).
+- Bridge `0.8.23.048` (código inalterado desde 046).
+
 ## [0.8.22] - 2026-12-12
 
 Seletor de modo serial no instalador MSI (Single MSI com detecção

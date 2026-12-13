@@ -57,7 +57,10 @@ Paridade com o antigo `build.zig` (`zig-out/.bridge_build`).
 > instalador Windows: tarefa USB `Limited`, ver KNOWN_ISSUES #43);
 > **047** identidade `0.8.22.047` para o release 0.8.22 (seletor de modo
 > serial USB/Nativo no instalador + presets pré-criados + GUI com troca
-> de modo em runtime).
+> de modo em runtime);
+> **048** identidade `0.8.23.048` para o release 0.8.23 (presets completos
+> com server_mode/port embutidos, CRUD de presets na GUI, remoção do
+> radio de modo separado).
 
 A identidade completa do bridge é `<VERSION>.<BRIDGE_BUILD>` — é ela
 que nomeia o miniroot e que o instalador confere dentro da distro

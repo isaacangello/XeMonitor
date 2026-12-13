@@ -879,6 +879,8 @@ internal static class Program
         string presetUsb = "[preset]\n" +
             "id=usb-ch340\n" +
             "label=Honeywell 1900 (CH340/WSL)\n" +
+            "server_mode=wsl\n" +
+            "port=auto\n" +
             "device=/dev/ttyUSB0\n" +
             "baud=115200\n" +
             "dtr_rts=true\n" +
@@ -887,6 +889,8 @@ internal static class Program
         string presetNative = "[preset]\n" +
             "id=native-com1\n" +
             "label=Serial Nativa (" + nativePort + ")\n" +
+            "server_mode=direct\n" +
+            "port=" + nativePort + "\n" +
             "device=" + nativePort + "\n" +
             "baud=115200\n" +
             "dtr_rts=false\n" +

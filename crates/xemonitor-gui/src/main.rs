@@ -657,11 +657,17 @@ fn read_conf() -> Conf {
 // ---------------------------------------------------------------- presets
 
 /// Preset de leitor (seção do readers.conf — arquivo dono da GUI).
+/// Contém TODA a configuração necessária para um leitor funcionar,
+/// incluindo modo de conexão (USB/WSL vs Serial Nativa).
 #[derive(Clone)]
 struct Preset {
     id: String,
     label: String,
-    device: String,
+    // Conexão
+    server_mode: String,  // "wsl" (USB/CH340) ou "direct" (Serial Nativa)
+    port: String,         // "auto" (wsl) ou "COM1", "COM2", etc. (direct)
+    // Serial
+    serial_device: String, // "/dev/ttyUSB0" ou "COM1"
     baud: String,
     dtr_rts: bool,
     enter: bool,
@@ -679,7 +685,17 @@ fn load_presets(conf: &Conf) -> Vec<Preset> {
         let golden = Preset {
             id: "golden-honeywell-1900".into(),
             label: "Honeywell 1900 (Granit)".into(),
-            device: conf.serial_device.clone(),
+            server_mode: if conf.server_mode == "direct" && conf.port.starts_with("COM") {
+                "direct"
+            } else {
+                "wsl"
+            }.into(),
+            port: if conf.server_mode == "direct" && conf.port.starts_with("COM") {
+                conf.port.clone()
+            } else {
+                "auto".into()
+            },
+            serial_device: conf.serial_device.clone(),
             baud: conf.baud.clone(),
             dtr_rts: true,
             enter: true,
@@ -695,7 +711,9 @@ fn load_presets(conf: &Conf) -> Vec<Preset> {
             out.push(Preset {
                 id: line[1..line.len() - 1].to_string(),
                 label: String::new(),
-                device: String::new(),
+                server_mode: "wsl".into(),
+                port: "auto".into(),
+                serial_device: String::new(),
                 baud: "115200".into(),
                 dtr_rts: false,
                 enter: true,
@@ -707,7 +725,9 @@ fn load_presets(conf: &Conf) -> Vec<Preset> {
             let v = v.trim();
             match k.trim() {
                 "label" => cur.label = v.to_string(),
-                "device" => cur.device = v.to_string(),
+                "server_mode" => cur.server_mode = v.to_string(),
+                "port" => cur.port = v.to_string(),
+                "device" => cur.serial_device = v.to_string(),
                 "baud" => cur.baud = v.to_string(),
                 "dtr_rts" => cur.dtr_rts = v == "true" || v == "1",
                 "enter" => cur.enter = v == "true" || v == "1",
@@ -723,10 +743,12 @@ fn save_presets(presets: &[Preset]) -> std::io::Result<()> {
     s.push_str("# Edição direta permitida; [id] = seção, label = nome exibido.\n");
     for p in presets {
         s.push_str(&format!(
-            "\n[{p}]\nlabel = {l}\ndevice = {d}\nbaud = {b}\ndata_bits = 8\nparity = none\nstop_bits = 1\nflow = none\ndtr_rts = {dr}\nenter = {en}\n",
+            "\n[{p}]\nlabel = {l}\nserver_mode = {sm}\nport = {pt}\ndevice = {d}\nbaud = {b}\ndata_bits = 8\nparity = none\nstop_bits = 1\nflow = none\ndtr_rts = {dr}\nenter = {en}\n",
             p = p.id,
             l = p.label,
-            d = p.device,
+            sm = p.server_mode,
+            pt = p.port,
+            d = p.serial_device,
             b = p.baud,
             dr = if p.dtr_rts { "true" } else { "false" },
             en = if p.enter { "true" } else { "false" },
@@ -2336,14 +2358,15 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
         .unwrap_or(0);
     combo.set_active(Some(active_idx as u32));
 
-    let _lbl = Entry::new();
-    let _dev = Entry::new();
-    let _baud = Entry::new();
-    let _dtr = CheckButton::with_label(&t.get("readers_dtr"));
-    let _ent = CheckButton::with_label(&t.get("readers_enter"));
-    let _tcp = Entry::new();
-    let _http = Entry::new();
+    let lbl = Entry::new();
+    let dev = Entry::new();
+    let baud = Entry::new();
+    let dtr = CheckButton::with_label(&t.get("readers_dtr"));
+    let ent = CheckButton::with_label(&t.get("readers_enter"));
+    let tcp = Entry::new();
+    let http = Entry::new();
 
+    // ---- Card: Preset do Leitor (inclui modo de conexão) ----
     let card_preset = Box::new(Orientation::Vertical, 6);
     card_preset.add_css_class("panel");
     let pt = Label::new(Some(&t.get("readers_preset")));
@@ -2365,6 +2388,31 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     add_row(&grid, 3, &t.get("readers_baud"), &baud);
     grid.attach(&dtr, 1, 4, 1, 1);
     grid.attach(&ent, 1, 5, 1, 1);
+
+    // Server mode e Port (vêm do preset)
+    let server_mode_combo = ComboBoxText::new();
+    server_mode_combo.append(Some("wsl"), "USB Serial (CH340/WSL)");
+    server_mode_combo.append(Some("direct"), "Serial Nativa (COM)");
+    add_row(&grid, 6, "Modo conexão:", &server_mode_combo);
+
+    let port_combo = ComboBoxText::new();
+    #[cfg(windows)]
+    {
+        if let Ok(ports) = serialport::available_ports() {
+            for p in ports {
+                if p.port_name.starts_with("COM") {
+                    port_combo.append(Some(&p.port_name), &p.port_name);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        port_combo.append(Some("COM1"), "COM1");
+        port_combo.append(Some("COM2"), "COM2");
+    }
+    port_combo.append(Some("auto"), "auto (WSL)");
+    add_row(&grid, 7, "Porta:", &port_combo);
 
     let card_conn = Box::new(Orientation::Vertical, 6);
     card_conn.add_css_class("panel");
@@ -2428,7 +2476,6 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     vbox.set_margin_bottom(16);
     vbox.set_margin_start(16);
     vbox.set_margin_end(16);
-    vbox.append(&card_conn_mode);
     vbox.append(&card_preset);
     vbox.append(&card_conn);
     vbox.append(&card_lang);
@@ -2436,40 +2483,47 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     vbox.append(&note);
     win.set_child(Some(&vbox));
 
-    // combo → preenche campos
+    // combo → preenche campos do preset selecionado
     let presets_c = Arc::clone(&presets);
-    let (lbl_c, dev_c, baud_c, dtr_c, ent_c) =
-        (lbl.clone(), dev.clone(), baud.clone(), dtr.clone(), ent.clone());
+    let (lbl_c, dev_c, baud_c, dtr_c, ent_c, sm_c, pt_c) =
+        (lbl.clone(), dev.clone(), baud.clone(), dtr.clone(), ent.clone(), server_mode_combo.clone(), port_combo.clone());
     combo.connect_changed(move |c| {
         if let Some(id) = c.active_id() {
             if let Some(p) = presets_c.iter().find(|p| p.id == id) {
                 lbl_c.set_text(&p.label);
-                dev_c.set_text(&p.device);
+                dev_c.set_text(&p.serial_device);
                 baud_c.set_text(&p.baud);
                 dtr_c.set_active(p.dtr_rts);
                 ent_c.set_active(p.enter);
+                sm_c.set_active_id(Some(&p.server_mode));
+                pt_c.set_active_id(Some(&p.port));
             }
         }
     });
     if let Some(p) = presets.get(active_idx) {
         lbl.set_text(&p.label);
-        dev.set_text(&p.device);
+        dev.set_text(&p.serial_device);
         baud.set_text(&p.baud);
         dtr.set_active(p.dtr_rts);
         ent.set_active(p.enter);
+        server_mode_combo.set_active_id(Some(&p.server_mode));
+        port_combo.set_active_id(Some(&p.port));
     }
     tcp.set_text(&conf.tcp_port.to_string());
     http.set_text(&conf.http_port.to_string());
 
-    // Inserir preset
+    // Inserir preset (cria com defaults + server_mode/port do conf atual)
     let combo_n = combo.clone();
     b_new.connect_clicked(move |_| {
         let mut list = load_presets(&read_conf());
         let n = list.len() + 1;
+        let cur = read_conf();
         list.push(Preset {
             id: format!("leitor-{n}"),
             label: format!("Leitor {n}"),
-            device: String::new(),
+            server_mode: if cur.server_mode == "direct" && cur.port.starts_with("COM") { "direct" } else { "wsl" }.into(),
+            port: if cur.server_mode == "direct" && cur.port.starts_with("COM") { cur.port.clone() } else { "auto".into() },
+            serial_device: String::new(),
             baud: "115200".into(),
             dtr_rts: false,
             enter: true,
@@ -2480,35 +2534,48 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
         }
     });
 
-    // Salvar
-    let (lbl_s, dev_s, baud_s, dtr_s, ent_s) =
-        (lbl.clone(), dev.clone(), baud.clone(), dtr.clone(), ent.clone());
+    // Salvar preset (atualiza todos os campos do preset selecionado)
+    let (lbl_s, dev_s, baud_s, dtr_s, ent_s, sm_s, pt_s) =
+        (lbl.clone(), dev.clone(), baud.clone(), dtr.clone(), ent.clone(), server_mode_combo.clone(), port_combo.clone());
     let combo_s = combo.clone();
     b_save.connect_clicked(move |_| {
         let Some(id) = combo_s.active_id().map(|s| s.to_string()) else { return };
         let mut list = load_presets(&read_conf());
         if let Some(p) = list.iter_mut().find(|p| p.id == id) {
             p.label = lbl_s.text().to_string();
-            p.device = dev_s.text().to_string();
+            p.serial_device = dev_s.text().to_string();
             p.baud = baud_s.text().to_string();
             p.dtr_rts = dtr_s.is_active();
             p.enter = ent_s.is_active();
+            p.server_mode = sm_s.active_id().unwrap_or("wsl".into()).to_string();
+            p.port = pt_s.active_id().unwrap_or("auto".into()).to_string();
         }
         let _ = save_presets(&list);
     });
 
-    // Aplicar preset ao sistema
+    // Aplicar preset COMPLETO ao sistema (inclui server_mode + port)
     let tx_a = tx.clone();
-    let (dev_a, baud_a) = (dev.clone(), baud.clone());
+    let (dev_a, baud_a, sm_a, pt_a) = (dev.clone(), baud.clone(), server_mode_combo.clone(), port_combo.clone());
     let combo_a = combo.clone();
     b_apply.connect_clicked(move |_| {
         let Some(id) = combo_a.active_id().map(|s| s.to_string()) else { return };
         let device = dev_a.text().to_string();
         let baud = baud_a.text().to_string();
+        let server_mode = sm_a.active_id().unwrap_or("wsl".into()).to_string();
+        let port = pt_a.active_id().unwrap_or("auto".into()).to_string();
+        let serial_device = if server_mode == "direct" { port.clone() } else { device.clone() };
+
         let t = build_i18n(&read_conf().lang);
+        let _ = tx_a.send(Msg::Status(
+            format!("Aplicando preset {} (mode={}, port={})...", id, server_mode, port),
+            false,
+        ));
+
         run_apply(
             &vec![
-                format!("serial_device={device}"),
+                format!("server_mode={server_mode}"),
+                format!("port={port}"),
+                format!("serial_device={serial_device}"),
                 format!("baud={baud}"),
                 format!("reader={id}"),
             ],
@@ -2517,7 +2584,7 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
         );
     });
 
-    // Aplicar portas
+    // Aplicar portas TCP/HTTP
     let tx_p = tx.clone();
     let (tcp_p, http_p) = (tcp.clone(), http.clone());
     b_ports.connect_clicked(move |_| {
@@ -2531,70 +2598,6 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
             &t,
         );
     });
-
-    // Aplicar modo de conexão (Windows: escreve conf direto + reinicia cliente)
-    #[cfg(windows)]
-    {
-        let tx_c = tx.clone();
-        let mode_combo_c = mode_combo.clone();
-        let com_port_combo_c = com_port_combo.clone();
-        let b_apply_conn = Button::with_label(&t.get("readers_apply_conn"));
-        b_apply_conn.add_css_class("primary");
-        row.append(&b_apply_conn);
-
-        b_apply_conn.connect_clicked(move |_| {
-            let mode = mode_combo_c.active_id().unwrap_or("usb".into()).to_string();
-            let port = if mode == "com_port" {
-                com_port_combo_c.active_id().unwrap_or("COM1".into()).to_string()
-            } else {
-                "auto".into()
-            };
-            let server_mode = if mode == "com_port" { "direct" } else { "wsl" };
-            let serial_device = if mode == "com_port" { port.clone() } else { "/dev/ttyUSB0".into() };
-
-            let t = build_i18n(&read_conf().lang);
-            let _ = tx_c.send(Msg::Status(
-                format!("Aplicando modo {} (port={})...", mode, port),
-                false,
-            ));
-
-            // Escreve direto no xemonitor-gui.conf
-            let dir = xemonitor_core::paths::config_dir();
-            let conf_path = dir.join("xemonitor-gui.conf");
-            let mut lines: Vec<String> = if conf_path.exists() {
-                std::fs::read_to_string(&conf_path).unwrap_or_default()
-                    .lines().map(|s| s.to_string()).collect()
-            } else {
-                Vec::new()
-            };
-            // Remove chaves antigas
-            lines.retain(|l| !l.starts_with("server_mode=") && !l.starts_with("port=") && !l.starts_with("serial_device="));
-            // Adiciona novas
-            lines.push(format!("server_mode={}", server_mode));
-            lines.push(format!("port={}", port));
-            lines.push(format!("serial_device={}", serial_device));
-            let _ = std::fs::write(&conf_path, lines.join("\n") + "\n");
-
-            // Atualiza readers.conf active preset
-            let readers_path = readers_conf_path();
-            if readers_path.exists() {
-                let mut rlines: Vec<String> = std::fs::read_to_string(&readers_path).unwrap_or_default()
-                    .lines().map(|s| s.to_string()).collect();
-                rlines.retain(|l| !l.starts_with("active="));
-                let active_id = if mode == "com_port" { "native-com1" } else { "usb-ch340" };
-                rlines.push(format!("active={}", active_id));
-                let _ = std::fs::write(&readers_path, rlines.join("\n") + "\n");
-            }
-
-            let _ = tx_c.send(Msg::Status(
-                format!("Modo {} aplicado; reiniciando cliente...", mode),
-                true,
-            ));
-
-            // Reinicia cliente via Msg para o main loop
-            let _ = tx_c.send(Msg::RestartClient);
-        });
-    }
 
     // Restaurar padrões (fábrica)
     let tx_g = tx.clone();
