@@ -381,6 +381,8 @@ const PT_BR: Table = &[
     ("readers_mode_usb_desc", "Requer WSL2 + usbipd-win (instalados automaticamente pelo MSI)"),
     ("readers_mode_native_desc", "Porta COM física no computador (sem WSL)"),
     ("readers_preset", "Preset:"),
+    ("readers_port", "Porta:"),
+    ("readers_conn_tcp_http", "Conexão TCP/HTTP"),
     ("readers_name", "Nome:"),
     ("readers_device", "Device:"),
     ("readers_baud", "Baud:"),
@@ -457,6 +459,8 @@ const US: Table = &[
     ("readers_mode_usb_desc", "Requires WSL2 + usbipd-win (installed automatically by MSI)"),
     ("readers_mode_native_desc", "Physical COM port on computer (no WSL)"),
     ("readers_preset", "Preset:"),
+    ("readers_port", "Port:"),
+    ("readers_conn_tcp_http", "TCP/HTTP Connection"),
     ("readers_name", "Name:"),
     ("readers_device", "Device:"),
     ("readers_baud", "Baud:"),
@@ -2262,8 +2266,8 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
 
     // Server mode e Port
     let server_mode_combo = ComboBoxText::new();
-    server_mode_combo.append(Some("wsl"), "USB Serial (CH340/WSL)");
-    server_mode_combo.append(Some("direct"), "Serial Nativa (COM)");
+    server_mode_combo.append(Some("wsl"), &t.get("readers_mode_usb"));
+    server_mode_combo.append(Some("direct"), &t.get("readers_mode_native"));
 
     // ---- Card: Preset do Leitor (único card com tudo) ----
     let card_preset = Box::new(Orientation::Vertical, 8);
@@ -2294,7 +2298,7 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     add_row(&grid, 3, &t.get("readers_baud"), &baud);
     grid.attach(&dtr, 1, 4, 1, 1);
     grid.attach(&ent, 1, 5, 1, 1);
-    add_row(&grid, 6, "Modo conexão:", &server_mode_combo);
+    add_row(&grid, 6, &t.get("readers_conn_mode"), &server_mode_combo);
 
     let port_combo = ComboBoxText::new();
     #[cfg(windows)]
@@ -2313,7 +2317,7 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
         port_combo.append(Some("COM2"), "COM2");
     }
     port_combo.append(Some("auto"), "auto (WSL)");
-    add_row(&grid, 7, "Porta:", &port_combo);
+    add_row(&grid, 7, &t.get("readers_port"), &port_combo);
     card_preset.append(&grid);
 
     // Botões CRUD no rodapé do card
@@ -2335,13 +2339,13 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
 
     let card_conn = Box::new(Orientation::Vertical, 6);
     card_conn.add_css_class("panel");
-    let ct = Label::new(Some("Conexão TCP/HTTP"));
+    let ct = Label::new(Some(&t.get("readers_conn_tcp_http")));
     ct.add_css_class("panel-title");
     let grid2 = gtk4::Grid::new();
     grid2.set_row_spacing(6);
     grid2.set_column_spacing(10);
-    add_row(&grid2, 0, "TCP:", &tcp);
-    add_row(&grid2, 1, "HTTP:", &http);
+    add_row(&grid2, 0, &t.get("readers_tcp"), &tcp);
+    add_row(&grid2, 1, &t.get("readers_http"), &http);
     card_conn.append(&ct);
     card_conn.append(&grid2);
 
