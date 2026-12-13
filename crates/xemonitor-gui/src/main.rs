@@ -2215,9 +2215,10 @@ fn run_apply(args: &[String], tx: std::sync::mpsc::Sender<Msg>, _t: &I18n) {
     });
 }
 
-// ---------------------------------------------------------------- leitores
-
 /// Janela filha "Leitores": presets (readers.conf, dono: GUI) + portas.
+/// Cada preset contém TODA a configuração do leitor, incluindo modo de conexão
+/// (server_mode: "wsl" para USB/CH340, "direct" para Serial Nativa COMx).
+/// Layout: card único "Preset" com combo no topo + todos os campos + botões CRUD.
 fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Sender<Msg>) {
     let t = Arc::new(build_i18n(&conf.lang));
     let win = ApplicationWindow::builder()
@@ -2229,8 +2230,10 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
         .build();
     win.set_icon_name(Some("xemonitor"));
 
+    // Carrega presets
     let presets = Arc::new(load_presets(conf));
 
+    // ---- Combo de presets (topo do card) ----
     let combo = ComboBoxText::new();
     for p in presets.iter() {
         combo.append(Some(&p.id), &format!("{} ({})", p.label, p.id));
@@ -2241,138 +2244,50 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
         .unwrap_or(0);
     combo.set_active(Some(active_idx as u32));
 
+    // ---- Campos do preset ----
     let lbl = Entry::new();
     let dev = Entry::new();
     let baud = Entry::new();
     let dtr = CheckButton::with_label(&t.get("readers_dtr"));
     let ent = CheckButton::with_label(&t.get("readers_enter"));
-    let tcp = Entry::new();
-    let http = Entry::new();
 
-    // ---- Card: Modo de Conexão (novo) ----
-    let card_conn_mode = Box::new(Orientation::Vertical, 8);
-    card_conn_mode.add_css_class("panel");
-    let cmt = Label::new(Some(&t.get("readers_conn_mode")));
-    cmt.add_css_class("panel-title");
-    card_conn_mode.append(&cmt);
+    // Server mode e Port
+    let server_mode_combo = ComboBoxText::new();
+    server_mode_combo.append(Some("wsl"), "USB Serial (CH340/WSL)");
+    server_mode_combo.append(Some("direct"), "Serial Nativa (COM)");
 
-    // Radio buttons via ComboBox (mais simples no GTK4)
-    let mode_combo = ComboBoxText::new();
-    mode_combo.append(Some("usb"), &t.get("readers_mode_usb"));
-    mode_combo.append(Some("com_port"), &t.get("readers_mode_native"));
-    let current_mode = if conf.server_mode == "direct" && conf.port.starts_with("COM") {
-        "com_port"
-    } else {
-        "usb"
-    };
-    mode_combo.set_active_id(Some(current_mode));
-
-    // Armazena strings para evitar temporary value dropped
-    let mode_usb_desc = t.get("readers_mode_usb_desc").to_string();
-    let mode_native_desc = t.get("readers_mode_native_desc").to_string();
-    let initial_desc = if current_mode == "com_port" { mode_native_desc.clone() } else { mode_usb_desc.clone() };
-    let mode_desc = Label::new(Some(&initial_desc));
-    mode_desc.add_css_class("panel-hint");
-    mode_desc.set_wrap(true);
-    mode_desc.set_max_width_chars(60);
-
-    let mode_grid = gtk4::Grid::new();
-    mode_grid.set_row_spacing(6);
-    mode_grid.set_column_spacing(10);
-    mode_grid.attach(&Label::new(Some(&t.get("readers_conn_mode"))), 0, 0, 1, 1);
-    mode_grid.attach(&mode_combo, 1, 0, 1, 1);
-    mode_grid.attach(&mode_desc, 0, 1, 2, 1);
-    card_conn_mode.append(&mode_grid);
-
-    // Porta COM (condicional)
-    let com_port_label = Label::new(Some("Porta COM:"));
-    let com_port_combo = ComboBoxText::new();
-    // Enumera portas COM disponíveis no Windows
+    let port_combo = ComboBoxText::new();
     #[cfg(windows)]
     {
         if let Ok(ports) = serialport::available_ports() {
             for p in ports {
-                // serialport 4.x: filtra por nome da porta começando com COM
-                // (evita depender da variante exata do enum SerialPortType)
                 if p.port_name.starts_with("COM") {
-                    com_port_combo.append(Some(&p.port_name), &p.port_name);
+                    port_combo.append(Some(&p.port_name), &p.port_name);
                 }
             }
         }
     }
     #[cfg(not(windows))]
     {
-        // No Linux, adiciona algumas opções comuns para teste
-        com_port_combo.append(Some("COM1"), "COM1");
-        com_port_combo.append(Some("COM2"), "COM2");
+        port_combo.append(Some("COM1"), "COM1");
+        port_combo.append(Some("COM2"), "COM2");
     }
-    com_port_combo.set_active_id(Some(&conf.port));
-    com_port_combo.set_sensitive(current_mode == "com_port");
+    port_combo.append(Some("auto"), "auto (WSL)");
 
-    let com_port_desc = Label::new(Some(""));
-    com_port_desc.add_css_class("panel-hint");
-
-    let com_grid = gtk4::Grid::new();
-    com_grid.set_row_spacing(6);
-    com_grid.set_column_spacing(10);
-    com_grid.attach(&com_port_label, 0, 0, 1, 1);
-    com_grid.attach(&com_port_combo, 1, 0, 1, 1);
-    com_grid.attach(&com_port_desc, 0, 1, 2, 1);
-    card_conn_mode.append(&com_grid);
-
-    // Atualiza visibilidade e descrição ao mudar modo
-    let mode_desc_c = mode_desc.clone();
-    let com_port_label_c = com_port_label.clone();
-    let com_port_combo_c = com_port_combo.clone();
-    let com_port_desc_c = com_port_desc.clone();
-    let mode_usb_desc_c = mode_usb_desc.clone();
-    let mode_native_desc_c = mode_native_desc.clone();
-    let t_c = Arc::clone(&t);
-    mode_combo.connect_changed(move |c| {
-        if let Some(active) = c.active_id() {
-            let is_native = active == "com_port";
-            mode_desc_c.set_text(if is_native {
-                &mode_native_desc_c
-            } else {
-                &mode_usb_desc_c
-            });
-            com_port_label_c.set_sensitive(is_native);
-            com_port_combo_c.set_sensitive(is_native);
-            com_port_desc_c.set_text(if is_native {
-                "Selecione a porta COM física do seu dispositivo"
-            } else {
-                ""
-            });
-        }
-    });
-
-    let presets = Arc::new(load_presets(conf));
-
-    let combo = ComboBoxText::new();
-    for p in presets.iter() {
-        combo.append(Some(&p.id), &format!("{} ({})", p.label, p.id));
-    }
-    let active_idx = presets
-        .iter()
-        .position(|p| p.id == conf.reader)
-        .unwrap_or(0);
-    combo.set_active(Some(active_idx as u32));
-
-    let lbl = Entry::new();
-    let dev = Entry::new();
-    let baud = Entry::new();
-    let dtr = CheckButton::with_label(&t.get("readers_dtr"));
-    let ent = CheckButton::with_label(&t.get("readers_enter"));
-    let tcp = Entry::new();
-    let http = Entry::new();
-
-    // ---- Card: Preset do Leitor (inclui modo de conexão) ----
-    let card_preset = Box::new(Orientation::Vertical, 6);
+    // ---- Card: Preset do Leitor (único card com tudo) ----
+    let card_preset = Box::new(Orientation::Vertical, 8);
     card_preset.add_css_class("panel");
+
+    // Título "Preset" + combo de seleção no topo
+    let preset_header = Box::new(Orientation::Vertical, 4);
     let pt = Label::new(Some(&t.get("readers_preset")));
     pt.add_css_class("panel-title");
-    card_preset.append(&pt);
+    pt.set_halign(gtk4::Align::Start);
+    preset_header.append(&pt);
+    preset_header.append(&combo);
+    card_preset.append(&preset_header);
 
+    // Grid com todos os campos
     let grid = gtk4::Grid::new();
     grid.set_row_spacing(6);
     grid.set_column_spacing(10);
@@ -2388,11 +2303,6 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     add_row(&grid, 3, &t.get("readers_baud"), &baud);
     grid.attach(&dtr, 1, 4, 1, 1);
     grid.attach(&ent, 1, 5, 1, 1);
-
-    // Server mode e Port (vêm do preset)
-    let server_mode_combo = ComboBoxText::new();
-    server_mode_combo.append(Some("wsl"), "USB Serial (CH340/WSL)");
-    server_mode_combo.append(Some("direct"), "Serial Nativa (COM)");
     add_row(&grid, 6, "Modo conexão:", &server_mode_combo);
 
     let port_combo = ComboBoxText::new();
@@ -2413,20 +2323,42 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     }
     port_combo.append(Some("auto"), "auto (WSL)");
     add_row(&grid, 7, "Porta:", &port_combo);
+    card_preset.append(&grid);
+
+    // Botões CRUD no rodapé do card
+    let btn_row = Box::new(Orientation::Horizontal, 8);
+    let b_new = Button::with_label(&t.get("readers_insert"));
+    let b_save = Button::with_label(&t.get("readers_save"));
+    let b_apply = Button::with_label(&t.get("readers_apply"));
+    b_apply.add_css_class("primary");
+    let b_golden = Button::with_label(&t.get("readers_restore"));
+    btn_row.append(&b_new);
+    btn_row.append(&b_save);
+    btn_row.append(&b_apply);
+    btn_row.append(&b_golden);
+    card_preset.append(&btn_row);
+
+    // ---- Card: Conexão (TCP/HTTP) ----
+    let tcp = Entry::new();
+    let http = Entry::new();
 
     let card_conn = Box::new(Orientation::Vertical, 6);
     card_conn.add_css_class("panel");
-    let ct = Label::new(Some(&t.get("readers_tcp").split(':').next().unwrap_or("TCP")));
+    let ct = Label::new(Some("Conexão TCP/HTTP"));
     ct.add_css_class("panel-title");
     let grid2 = gtk4::Grid::new();
     grid2.set_row_spacing(6);
     grid2.set_column_spacing(10);
-    add_row(&grid2, 0, &t.get("readers_tcp"), &tcp);
-    add_row(&grid2, 1, &t.get("readers_http"), &http);
+    add_row(&grid2, 0, "TCP:", &tcp);
+    add_row(&grid2, 1, "HTTP:", &http);
+    let card_conn = Box::new(Orientation::Vertical, 6);
+    card_conn.add_css_class("panel");
+    let ct = Label::new(Some("Conexão TCP/HTTP"));
+    ct.add_css_class("panel-title");
     card_conn.append(&ct);
     card_conn.append(&grid2);
 
-    // ---- card Idioma (pt_br/us embutidos + langs/<id>.ini customizáveis)
+    // ---- card Idioma ----
     let card_lang = Box::new(Orientation::Vertical, 6);
     card_lang.add_css_class("panel");
     let lt = Label::new(Some(&t.get("lang_title")));
@@ -2452,18 +2384,15 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     card_lang.append(&lang_combo);
     card_lang.append(&b_lang);
 
+    // Botões de rodapé (para TCP/HTTP)
     let row = Box::new(Orientation::Horizontal, 8);
-    let b_new = Button::with_label(&t.get("readers_insert"));
-    let b_save = Button::with_label(&t.get("readers_save"));
-    let b_apply = Button::with_label(&t.get("readers_apply"));
-    b_apply.add_css_class("primary");
     let b_ports = Button::with_label(&t.get("readers_ports"));
     let b_golden = Button::with_label(&t.get("readers_restore"));
-    row.append(&b_new);
-    row.append(&b_save);
-    row.append(&b_apply);
+    let b_lang = Button::with_label(&t.get("lang_apply"));
+    b_lang.add_css_class("primary");
     row.append(&b_ports);
     row.append(&b_golden);
+    row.append(&b_lang);
 
     let note = Label::new(Some(
         &t.get("readers_file").replace("{p}", &readers_conf_path().display().to_string()),
@@ -2471,48 +2400,20 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     note.add_css_class("panel-hint");
     note.set_halign(gtk4::Align::Start);
 
+    // Layout final: Preset | Conexão | Idioma
     let vbox = Box::new(Orientation::Vertical, 12);
     vbox.set_margin_top(16);
     vbox.set_margin_bottom(16);
     vbox.set_margin_start(16);
     vbox.set_margin_end(16);
-    vbox.append(&card_preset);
-    vbox.append(&card_conn);
-    vbox.append(&card_lang);
-    vbox.append(&row);
+    vbox.append(&card_preset);  // Preset (com combo + campos + botões CRUD)
+    vbox.append(&card_conn);    // TCP/HTTP
+    vbox.append(&card_lang);    // Idioma
     vbox.append(&note);
     win.set_child(Some(&vbox));
 
-    // combo → preenche campos do preset selecionado
-    let presets_c = Arc::clone(&presets);
-    let (lbl_c, dev_c, baud_c, dtr_c, ent_c, sm_c, pt_c) =
-        (lbl.clone(), dev.clone(), baud.clone(), dtr.clone(), ent.clone(), server_mode_combo.clone(), port_combo.clone());
-    combo.connect_changed(move |c| {
-        if let Some(id) = c.active_id() {
-            if let Some(p) = presets_c.iter().find(|p| p.id == id) {
-                lbl_c.set_text(&p.label);
-                dev_c.set_text(&p.serial_device);
-                baud_c.set_text(&p.baud);
-                dtr_c.set_active(p.dtr_rts);
-                ent_c.set_active(p.enter);
-                sm_c.set_active_id(Some(&p.server_mode));
-                pt_c.set_active_id(Some(&p.port));
-            }
-        }
-    });
-    if let Some(p) = presets.get(active_idx) {
-        lbl.set_text(&p.label);
-        dev.set_text(&p.serial_device);
-        baud.set_text(&p.baud);
-        dtr.set_active(p.dtr_rts);
-        ent.set_active(p.enter);
-        server_mode_combo.set_active_id(Some(&p.server_mode));
-        port_combo.set_active_id(Some(&p.port));
-    }
-    tcp.set_text(&conf.tcp_port.to_string());
-    http.set_text(&conf.http_port.to_string());
-
-    // Inserir preset (cria com defaults + server_mode/port do conf atual)
+    // ---- Botões CRUD do Preset ----
+    // Inserir preset
     let combo_n = combo.clone();
     b_new.connect_clicked(move |_| {
         let mut list = load_presets(&read_conf());
@@ -2534,7 +2435,7 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
         }
     });
 
-    // Salvar preset (atualiza todos os campos do preset selecionado)
+    // Salvar preset
     let (lbl_s, dev_s, baud_s, dtr_s, ent_s, sm_s, pt_s) =
         (lbl.clone(), dev.clone(), baud.clone(), dtr.clone(), ent.clone(), server_mode_combo.clone(), port_combo.clone());
     let combo_s = combo.clone();
@@ -2606,8 +2507,7 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
         run_repair(true, tx_g.clone(), &t);
     });
 
-    // Aplicar idioma: --set lang=X via entrypoint + restart da GUI (a GUI
-    // relê a conf no boot; bridge não é tocado).
+    // Aplicar idioma
     let tx_l = tx.clone();
     let lang_c = lang_combo.clone();
     b_lang.connect_clicked(move |_| {
@@ -2626,7 +2526,6 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
                 .arg("-c")
                 .arg("sleep 0.5; setsid /usr/local/bin/xemonitor-gui --replace --bridge-ready >/dev/null 2>&1 &")
                 .spawn();
-            // encerra a instância atual (o novo processo toma o lugar)
             gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(700), || {
                 kill_spawned_pids();
                 std::process::exit(0);
@@ -2636,9 +2535,35 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
         }
     });
 
+    // ---- Preenche campos iniciais + combo de presets ----
+    let presets_list = load_presets(&read_conf());
+    if let Some(p) = presets_list.get(active_idx) {
+        lbl.set_text(&p.label);
+        dev.set_text(&p.serial_device);
+        baud.set_text(&p.baud);
+        dtr.set_active(p.dtr_rts);
+        ent.set_active(p.enter);
+        server_mode_combo.set_active_id(Some(&p.server_mode));
+        port_combo.set_active_id(Some(&p.port));
+    }
+
+    // combo de presets → preenche campos
+    combo.connect_changed(move |c| {
+        if let Some(id) = c.active_id() {
+            if let Some(p) = presets_list.iter().find(|p| p.id == id) {
+                lbl.set_text(&p.label);
+                dev.set_text(&p.serial_device);
+                baud.set_text(&p.baud);
+                dtr.set_active(p.dtr_rts);
+                ent.set_active(p.enter);
+                server_mode_combo.set_active_id(Some(&p.server_mode));
+                port_combo.set_active_id(Some(&p.port));
+            }
+        }
+    });
+
     win.present();
 }
-
 // ---------------------------------------------------------------- testes
 // A lógica de arquivar/exportar roda fora do GTK: dá para testar headless
 // (XEMONITOR_CONFIG_DIR isola o diretório de config).
