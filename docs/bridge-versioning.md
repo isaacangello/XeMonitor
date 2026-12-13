@@ -60,7 +60,11 @@ Paridade com o antigo `build.zig` (`zig-out/.bridge_build`).
 > de modo em runtime);
 > **048** identidade `0.8.23.048` para o release 0.8.23 (presets completos
 > com server_mode/port embutidos, CRUD de presets na GUI, remoção do
-> radio de modo separado).
+> radio de modo separado);
+> **049** identidade `0.8.24.049` para o release 0.8.24 (janela "Leitores"
+> reorganizada: card único "Preset" com o combo no topo + todos os campos
+> do leitor + CRUD no rodapé; cards separados de TCP/HTTP e Idioma —
+> código do bridge inalterado desde a 046).
 
 A identidade completa do bridge é `<VERSION>.<BRIDGE_BUILD>` — é ela
 que nomeia o miniroot e que o instalador confere dentro da distro

@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "xemonitor"
-version = "0.8.23"
+version = "0.8.24"
 dependencies = [
  "libc",
  "windows-sys 0.59.0",
@@ -1053,7 +1053,7 @@ dependencies = [
 
 [[package]]
 name = "xemonitor-bridge"
-version = "0.8.23"
+version = "0.8.24"
 dependencies = [
  "libc",
  "xemonitor-core",
@@ -1061,14 +1061,14 @@ dependencies = [
 
 [[package]]
 name = "xemonitor-core"
-version = "0.8.23"
+version = "0.8.24"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "xemonitor-gui"
-version = "0.8.23"
+version = "0.8.24"
 dependencies = [
  "gtk4",
  "ksni",

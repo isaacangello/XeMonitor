@@ -2190,7 +2190,12 @@ fn run_repair(factory: bool, tx: std::sync::mpsc::Sender<Msg>, t: &I18n) {
 /// Aplica mudanças via entrypoint (--set ... --bridge-only) em thread;
 /// o bridge é reconciliado/reiniciado e o health valida. Resultado via
 /// Msg::RepairDone. Nunca escreve a conf direto (dono: entrypoint).
-fn run_apply(args: &[String], tx: std::sync::mpsc::Sender<Msg>, _t: &I18n) {
+fn run_apply(
+    args: &[String],
+    tx: std::sync::mpsc::Sender<Msg>,
+    _t: &I18n,
+    restart_client: bool,
+) {
     let mut cmd = hidden_command("bash");
     cmd.arg(entrypoint_path()).arg("--set");
     for a in args {
@@ -2211,7 +2216,11 @@ fn run_apply(args: &[String], tx: std::sync::mpsc::Sender<Msg>, _t: &I18n) {
         let _ = tx.send(Msg::RepairDone(
             if ok { s.get("repair_ok") } else { s.get("repair_fail") },
         ));
-        
+        // A conf já foi gravada pelo entrypoint: reinicia o cliente para o
+        // preset entrar em vigor (novo server_mode/port).
+        if ok && restart_client {
+            let _ = tx.send(Msg::RestartClient);
+        }
     });
 }
 
@@ -2255,24 +2264,6 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     let server_mode_combo = ComboBoxText::new();
     server_mode_combo.append(Some("wsl"), "USB Serial (CH340/WSL)");
     server_mode_combo.append(Some("direct"), "Serial Nativa (COM)");
-
-    let port_combo = ComboBoxText::new();
-    #[cfg(windows)]
-    {
-        if let Ok(ports) = serialport::available_ports() {
-            for p in ports {
-                if p.port_name.starts_with("COM") {
-                    port_combo.append(Some(&p.port_name), &p.port_name);
-                }
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        port_combo.append(Some("COM1"), "COM1");
-        port_combo.append(Some("COM2"), "COM2");
-    }
-    port_combo.append(Some("auto"), "auto (WSL)");
 
     // ---- Card: Preset do Leitor (único card com tudo) ----
     let card_preset = Box::new(Orientation::Vertical, 8);
@@ -2351,12 +2342,12 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     grid2.set_column_spacing(10);
     add_row(&grid2, 0, "TCP:", &tcp);
     add_row(&grid2, 1, "HTTP:", &http);
-    let card_conn = Box::new(Orientation::Vertical, 6);
-    card_conn.add_css_class("panel");
-    let ct = Label::new(Some("Conexão TCP/HTTP"));
-    ct.add_css_class("panel-title");
     card_conn.append(&ct);
     card_conn.append(&grid2);
+
+    // Botão "Aplicar portas" (TCP/HTTP) - dentro do próprio card de conexão
+    let b_ports = Button::with_label(&t.get("readers_ports"));
+    card_conn.append(&b_ports);
 
     // ---- card Idioma ----
     let card_lang = Box::new(Orientation::Vertical, 6);
@@ -2383,16 +2374,6 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
     card_lang.append(&lt);
     card_lang.append(&lang_combo);
     card_lang.append(&b_lang);
-
-    // Botões de rodapé (para TCP/HTTP)
-    let row = Box::new(Orientation::Horizontal, 8);
-    let b_ports = Button::with_label(&t.get("readers_ports"));
-    let b_golden = Button::with_label(&t.get("readers_restore"));
-    let b_lang = Button::with_label(&t.get("lang_apply"));
-    b_lang.add_css_class("primary");
-    row.append(&b_ports);
-    row.append(&b_golden);
-    row.append(&b_lang);
 
     let note = Label::new(Some(
         &t.get("readers_file").replace("{p}", &readers_conf_path().display().to_string()),
@@ -2482,6 +2463,7 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
             ],
             tx_a.clone(),
             &t,
+            true,
         );
     });
 
@@ -2497,6 +2479,7 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
             ],
             tx_p.clone(),
             &t,
+            false,
         );
     });
 
@@ -2547,10 +2530,11 @@ fn open_readers_window(app: &Application, conf: &Conf, tx: std::sync::mpsc::Send
         port_combo.set_active_id(Some(&p.port));
     }
 
-    // combo de presets → preenche campos
+    // combo de presets → preenche campos (rele do disco: pega presets recém-inseridos)
     combo.connect_changed(move |c| {
         if let Some(id) = c.active_id() {
-            if let Some(p) = presets_list.iter().find(|p| p.id == id) {
+            let current = load_presets(&read_conf());
+            if let Some(p) = current.iter().find(|p| p.id == id) {
                 lbl.set_text(&p.label);
                 dev.set_text(&p.serial_device);
                 baud.set_text(&p.baud);

@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.24] - 2026-12-13
+
+Janela "Leitores" reorganizada: card único "Preset" + cards de TCP/HTTP e Idioma.
+- Card "Preset" (único): título + combo de presets no topo, depois o grid com
+  Nome, Device, Baud, DTR/RTS, Enter, Modo de conexão (wsl|direct) e Porta
+  (auto|COMx), e no rodapé os botões Inserir / Salvar / Aplicar / Restaurar.
+- Removido o card separado "Modo de Conexão" (o preset carrega server_mode/port).
+- Card "Conexão TCP/HTTP" separado, com botão de aplicar portas.
+- Card "Idioma" separado (idioma + botão aplicar).
+- Bridge `0.8.24.049` (identidade nova; código do bridge inalterado desde 046).
+- Miniroot `alpine-bridge-0.8.24.049-x86_64.tar.gz` gerado sem Docker
+  (patch do binário musl no rootfs existente, validado com `wsl --import`).
+
 ## [0.8.23] - 2026-12-12
 
 Presets completos com server_mode/port embutidos, CRUD de presets na GUI.
